@@ -297,6 +297,30 @@ static class Program
                 first.Go("http://127.0.0.1:8765/blocked-test");
                 await Until(() => first.State == "Navigation Failed");
                 Check(wall.At(1)?.State == "Loaded", "HTTP denial stays within affected panel");
+                first.Go("https://127.0.0.1:8766/");
+                await Until(() => first.State == "Navigation Failed");
+                Check(true, "untrusted fixture certificate rejected");
+                var retry = Stopwatch.StartNew();
+                first.Go("http://127.0.0.1:8765/retry-once?case=" + Guid.NewGuid().ToString("N"));
+                await Until(() => first.State == "Navigation Failed");
+                await Until(() => first.State == "Loaded");
+                Check(
+                    retry.Elapsed.TotalSeconds >= 9,
+                    "transient GET recovers after server Retry-After"
+                );
+                await first.Core.ExecuteScriptAsync(
+                    "navigator.geolocation.getCurrentPosition(()=>window.geo='allowed',e=>window.geo=e.code)"
+                );
+                for (
+                    int i = 0;
+                    i < 100 && await first.Core.ExecuteScriptAsync("window.geo") == "null";
+                    i++
+                )
+                    await Task.Delay(100);
+                Check(
+                    await first.Core.ExecuteScriptAsync("window.geo") == "1",
+                    "geolocation denied"
+                );
                 // This dedicated environment belongs exclusively to the smoke test's temporary directory.
                 var oldBrowser = (int)first.Core.BrowserProcessId;
                 using (var process = Process.GetProcessById(oldBrowser))

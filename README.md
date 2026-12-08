@@ -23,7 +23,7 @@ Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64)
 
 ## Operator notes
 
-**Loaded** records successful top-level navigation. A dashboard can still display stale data or a sign-in screen. Mark authentication required during sign-in. Periodic refresh defaults to off. Automatic retries use a bounded budget for transient transport failures on known operator-initiated GET navigations. Automatic refresh only revisits a known GET and pauses while the view has keyboard focus or is marked for authentication. Use manual reload for other pages.
+**Loaded** records successful top-level navigation. A dashboard can still display stale data or a sign-in screen. Mark authentication required during sign-in. Periodic refresh defaults to off. Automatic retries use a bounded budget for transient transport and eligible HTTP failures on known operator-initiated GET navigations. HTTP 429 and 503 responses can extend the delay through Retry-After. Automatic refresh only revisits a known GET and pauses while the view has keyboard focus or is marked for authentication. Use manual reload for other pages.
 
 Profiles keep configured startup addresses separately from current browsing. Save ordinary dashboard addresses and avoid signed links. Normal sessions share the same Windows-user WebView2 cookie store and remain subject to expiry, MFA, proxy and IdP policy. User-initiated HTTP(S) popups require approval. Some providers disallow embedded browsers. Consult your identity administrator for compatibility. Clearing shared browser data can sign every dashboard out.
 
@@ -42,6 +42,6 @@ dotnet run --project tests/CoreChecks -c Release --no-build
 dotnet publish src/App -c Release --no-restore --self-contained false -o artifacts/app
 ```
 
-On a Windows test desktop run `python -m http.server 8765 --bind 127.0.0.1 --directory tests/fixture` in a second terminal, then `dotnet run --project tests/WindowsChecks -c Release --no-build`. The suite opens fixture windows on the primary screen, uses a temporary browser profile and closes the windows on completion. The fixture server is only a test dependency.
+On a Windows test desktop run `python tests/fixture/serve.py` with OpenSSL on PATH in a second terminal, then `dotnet run --project tests/WindowsChecks -c Release --no-build`. The suite opens fixture windows on the primary screen, uses a temporary browser profile and closes the windows on completion. The fixture server is only a test dependency.
 
 See [PROGRESS.md](PROGRESS.md) for verified evidence, [TASKS.md](TASKS.md) for open release gates and [the acceptance runbook](docs/acceptance.md) for physical tests.

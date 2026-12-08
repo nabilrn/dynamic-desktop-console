@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -161,6 +162,7 @@ internal sealed class BrowserTile : IDisposable
     string? scheduledGet,
         requestedGet,
         knownGet;
+    DateTime retryAfter;
     ulong currentNavigation;
     bool dead;
     public bool Auth { get; private set; }
@@ -245,6 +247,7 @@ internal sealed class BrowserTile : IDisposable
                     if (dead || e.Cancel)
                         return;
                     currentNavigation = e.NavigationId;
+                    retryAfter = DateTime.MinValue;
                     scheduledGet = null;
                     knownGet =
                         !e.IsRedirected
@@ -254,6 +257,38 @@ internal sealed class BrowserTile : IDisposable
                             : null;
                     requestedGet = null;
                     Set("Loading");
+                };
+                core.WebResourceResponseReceived += (_, e) =>
+                {
+                    if (
+                        dead
+                        || knownGet != e.Request.Uri
+                        || e.Request.Method != "GET"
+                        || e.Response.StatusCode is not (429 or 503)
+                        || !e.Response.Headers.Contains("Retry-After")
+                    )
+                        return;
+                    string value = e.Response.Headers.GetHeader("Retry-After").Trim();
+                    if (
+                        uint.TryParse(
+                            value,
+                            NumberStyles.None,
+                            CultureInfo.InvariantCulture,
+                            out uint seconds
+                        )
+                    )
+                        retryAfter = DateTime.UtcNow.AddSeconds(seconds);
+                    else if (
+                        DateTimeOffset.TryParse(
+                            value,
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal,
+                            out var date
+                        )
+                    )
+                        retryAfter = date.UtcDateTime;
+                    if (scheduledGet != null && retryAfter > due)
+                        due = retryAfter;
                 };
                 core.NavigationCompleted += (_, e) =>
                 {
@@ -278,13 +313,17 @@ internal sealed class BrowserTile : IDisposable
                         if (
                             !Auth
                             && knownGet != null
-                            && e.HttpStatusCode == 0
-                            && e.WebErrorStatus
-                                is CoreWebView2WebErrorStatus.Timeout
-                                    or CoreWebView2WebErrorStatus.Disconnected
-                                    or CoreWebView2WebErrorStatus.ConnectionReset
-                                    or CoreWebView2WebErrorStatus.CannotConnect
-                                    or CoreWebView2WebErrorStatus.HostNameNotResolved
+                            && Urls.Startup(knownGet)
+                            && (
+                                e.HttpStatusCode is 408 or 429 or 502 or 503 or 504
+                                || e.HttpStatusCode == 0
+                                    && e.WebErrorStatus
+                                        is CoreWebView2WebErrorStatus.Timeout
+                                            or CoreWebView2WebErrorStatus.Disconnected
+                                            or CoreWebView2WebErrorStatus.ConnectionReset
+                                            or CoreWebView2WebErrorStatus.CannotConnect
+                                            or CoreWebView2WebErrorStatus.HostNameNotResolved
+                            )
                         )
                         {
                             var delay = retries.Next();
@@ -292,6 +331,8 @@ internal sealed class BrowserTile : IDisposable
                             {
                                 scheduledGet = knownGet;
                                 due = DateTime.UtcNow + delay.Value;
+                                if (retryAfter > due)
+                                    due = retryAfter;
                                 Diagnostics.Write("retry", $"{Model.Id} {retries.Attempts}");
                             }
                         }
