@@ -1,0 +1,51 @@
+name: Windows build and verification
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore locked dependencies
+        run: dotnet restore DynamicDesktopConsole.slnx --locked-mode
+      - name: Build Release x64
+        run: dotnet build DynamicDesktopConsole.slnx -c Release --no-restore
+      - name: Verify core contracts
+        run: dotnet run --project tests/CoreChecks -c Release --no-build
+      - name: Publish portable Windows package
+        shell: pwsh
+        run: |
+          dotnet publish src/App -c Release --no-restore --self-contained false -o artifacts/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md artifacts/app/
+          $zip = "artifacts/DynamicDesktopConsole-0.1.0-win-x64.zip"
+          Compress-Archive artifacts/app/* $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DynamicDesktopConsole-0.1.0-win-x64
+          path: |
+            artifacts/*.zip
+            artifacts/*.sha256
+          if-no-files-found: error
+      - name: Exercise nine real WebView2 controls
+        shell: pwsh
+        run: |
+          $fixture = Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','tests/fixture' -PassThru
+          try {
+            for ($i=0; $i -lt 20; $i++) {
+              try { Invoke-WebRequest http://127.0.0.1:8765/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+            }
+            dotnet run --project tests/WindowsChecks -c Release --no-build
+            exit $LASTEXITCODE
+          } finally { Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue }
+

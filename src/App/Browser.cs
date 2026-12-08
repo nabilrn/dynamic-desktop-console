@@ -1,0 +1,162 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+namespace Ddc;
+
+internal sealed class BrowserSession(Window owner)
+{
+    Task<CoreWebView2Environment>? environment;
+    readonly HashSet<Window> dialogs=[];
+    public readonly SemaphoreSlim Startup=new(2);
+    public Task<CoreWebView2Environment> Environment()
+    {
+        if(environment is null || environment.IsFaulted) environment=CoreWebView2Environment.CreateAsync(null,Path.Combine(ConsoleApp.Root,"webview2"));
+        return environment;
+    }
+    public void CloseDialogs() { foreach(var w in dialogs.ToArray()) w.Close(); }
+    public void Reset() { CloseDialogs(); environment=null; }
+    public void Secure(CoreWebView2 core, bool allowPopup)
+    {
+        var s=core.Settings;
+        s.AreHostObjectsAllowed=false; s.IsWebMessageEnabled=false; s.AreDevToolsEnabled=false;
+        s.AreDefaultContextMenusEnabled=false; s.AreBrowserAcceleratorKeysEnabled=false; s.IsZoomControlEnabled=false;
+        s.IsPasswordAutosaveEnabled=false; s.IsGeneralAutofillEnabled=false;
+        core.PermissionRequested+=(_,e)=>e.State=CoreWebView2PermissionState.Deny;
+        core.DownloadStarting+=(_,e)=>{e.Cancel=true;e.Handled=true;};
+        core.LaunchingExternalUriScheme+=(_,e)=>e.Cancel=true;
+        core.ServerCertificateErrorDetected+=(_,e)=>e.Action=CoreWebView2ServerCertificateErrorAction.Cancel;
+        core.NavigationStarting+=(_,e)=>{ if(!Urls.Web(e.Uri)) e.Cancel=true; };
+        core.NewWindowRequested+=(_,e)=>{
+            e.Handled=true;
+            if(!allowPopup || !e.IsUserInitiated || !Urls.Web(e.Uri)) return;
+            var deferral=e.GetDeferral();
+            owner.Dispatcher.BeginInvoke(async ()=>{
+                Window? popup=null;
+                try {
+                    if(!owner.IsVisible || MessageBox.Show(owner,$"Allow this sign-in window from {new Uri(e.Uri).GetLeftPart(UriPartial.Authority)}?","Browser sign-in",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+                    var view=new WebView2{AllowExternalDrop=false};
+                    popup=new Window{Owner=owner,Title="Dashboard sign-in",Width=720,Height=640,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=view};
+                    var w=popup; dialogs.Add(w);
+                    w.Closed+=(_,_)=>{dialogs.Remove(w);view.Dispose();};
+                    w.Show();
+                    await view.EnsureCoreWebView2Async(await Environment());
+                    if(!dialogs.Contains(w)) return;
+                    Secure(view.CoreWebView2,false);
+                    view.CoreWebView2.SourceChanged+=(_,_)=>{if(Uri.TryCreate(view.CoreWebView2.Source,UriKind.Absolute,out var u)) w.Title="Dashboard sign-in · "+u.Host;};
+                    view.CoreWebView2.WindowCloseRequested+=(_,_)=>w.Close();
+                    e.NewWindow=view.CoreWebView2;
+                } catch(Exception ex) { popup?.Close(); Diagnostics.Write("popup-failure",ex.GetType().Name); }
+                finally { deferral.Complete(); }
+            });
+        };
+    }
+}
+internal sealed class BrowserTile : IDisposable
+{
+    public Panel Model {get;}
+    public DockPanel Surface {get;}=new();
+    readonly WebView2 view=new(){AllowExternalDrop=false};
+    readonly Button chrome=new(){HorizontalContentAlignment=HorizontalAlignment.Left};
+    readonly TextBlock error=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(12),Foreground=System.Windows.Media.Brushes.White,Visibility=Visibility.Collapsed};
+    readonly BrowserSession session;
+    readonly Action changed;
+    readonly Action<BrowserTile,bool> failed;
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
+    readonly RetryBudget retries=new();
+    readonly CancellationTokenSource life=new();
+    DateTime due,refreshDue;
+    string? scheduledGet,requestedGet,knownGet;
+    ulong currentNavigation;
+    bool dead;
+    public bool Auth {get;private set;}
+    public bool WebsiteFullscreen {get;private set;}
+    public string State {get;private set;}="Initializing";
+    public DateTime? LastSuccess {get;private set;}
+    public CoreWebView2? Core => dead ? null : view.CoreWebView2;
+    public BrowserTile(Panel model,BrowserSession session,Action changed,Action select,Action<BrowserTile,bool> failed)
+    {
+        Model=model; this.session=session;this.changed=changed;this.failed=failed;
+        chrome.Click+=(_,_)=>select(); view.GotKeyboardFocus+=(_,_)=>select();
+        DockPanel.SetDock(chrome,Dock.Top);Surface.Children.Add(chrome);Surface.Children.Add(error);Surface.Children.Add(view);
+        Apply(); timer.Tick+=Tick;
+    }
+    public async Task Start()
+    {
+        var ct=life.Token;
+        try {
+            await session.Startup.WaitAsync(ct);
+            try {
+                var env=await session.Environment(); ct.ThrowIfCancellationRequested();
+                await view.EnsureCoreWebView2Async(env); ct.ThrowIfCancellationRequested();
+                var core=view.CoreWebView2; session.Secure(core,true);
+                core.ContainsFullScreenElementChanged+=(_,_)=>{ WebsiteFullscreen=core.ContainsFullScreenElement; Apply(); changed(); };
+                core.NavigationStarting+=(_,e)=>{
+                    if(dead || e.Cancel) return;
+                    currentNavigation=e.NavigationId; scheduledGet=null;
+                    knownGet=!e.IsRedirected && Uri.TryCreate(requestedGet,UriKind.Absolute,out var u) && u.AbsoluteUri==e.Uri ? e.Uri:null;
+                    requestedGet=null; Set("Loading");
+                };
+                core.NavigationCompleted+=(_,e)=>{
+                    if(dead || currentNavigation!=e.NavigationId) return;
+                    Apply();
+                    if(e.IsSuccess && e.HttpStatusCode<400) {
+                        LastSuccess=DateTime.UtcNow; retries.Reset(); Set("Loaded"); ScheduleRefresh();
+                    } else {
+                        Set("Navigation Failed",e.HttpStatusCode>=400 ? $"HTTP {e.HttpStatusCode}" : e.WebErrorStatus.ToString());
+                        if(!Auth && knownGet!=null && e.HttpStatusCode==0 && e.WebErrorStatus is
+                            CoreWebView2WebErrorStatus.Timeout or CoreWebView2WebErrorStatus.Disconnected or
+                            CoreWebView2WebErrorStatus.ConnectionReset or CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.HostNameNotResolved)
+                        {
+                            var delay=retries.Next();
+                            if(delay!=null) { scheduledGet=knownGet;due=DateTime.UtcNow+delay.Value;Diagnostics.Write("retry",$"{Model.Id} {retries.Attempts}"); }
+                        }
+                    }
+                };
+                core.ProcessFailed+=(_,e)=>{
+                    if(dead) return;
+                    Diagnostics.Write("process",$"{Model.Id} {e.ProcessFailedKind}");
+                    if(e.ProcessFailedKind is CoreWebView2ProcessFailedKind.RenderProcessExited or CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.FrameRenderProcessExited) {
+                        Set("Crashed"); bool shared=e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited;
+                        Surface.Dispatcher.BeginInvoke(()=>{if(!dead) failed(this,shared);});
+                    }
+                };
+                Apply(); Go(Model.StartupUrl); timer.Start();
+            } finally { session.Startup.Release(); }
+        } catch(OperationCanceledException) when(dead) {} catch(Exception ex) { if(!dead) Set("Navigation Failed",ex.GetType().Name); }
+    }
+    void ScheduleRefresh() => refreshDue=DateTime.UtcNow.AddSeconds((double)Model.RefreshSeconds + Model.Home);
+    void Tick(object? s,EventArgs e)
+    {
+        if(dead || Auth || view.IsKeyboardFocusWithin) return;
+        if(scheduledGet!=null && DateTime.UtcNow>=due) {var url=scheduledGet;Set("Recovering");Go(url);}
+        else if(Model.RefreshSeconds>=60 && State=="Loaded" && DateTime.UtcNow>=refreshDue && knownGet!=null && Core?.Source==knownGet) {
+            ScheduleRefresh(); Go(knownGet);
+        }
+    }
+    void Set(string state,string? reason=null)
+    {
+        State=state; error.Text=reason??state;
+        bool show=state is "Crashed" or "Navigation Failed";
+        view.Visibility=show?Visibility.Collapsed:Visibility.Visible;error.Visibility=show?Visibility.Visible:Visibility.Collapsed;
+        Diagnostics.Write("panel",$"{Model.Id} {state} {reason}");changed();
+    }
+    public void Apply()
+    {
+        chrome.Content=Model.Name+"  ·  Select panel"; chrome.Visibility=Model.Clean || WebsiteFullscreen ? Visibility.Collapsed:Visibility.Visible;
+        if(Core!=null) view.ZoomFactor=Model.Zoom;
+    }
+    public void MarkAuth() { Auth=!Auth;scheduledGet=null;changed(); }
+    public void Go(string url) { if(Core==null || !Urls.Web(url)) return; scheduledGet=null;requestedGet=url;Core.Navigate(url); }
+    public void Reload()
+    {
+        retries.Reset();scheduledGet=null;
+        if(State is "Navigation Failed" or "Crashed") Go(Model.StartupUrl); else Core?.Reload();
+    }
+    public void Stop() {scheduledGet=null;knownGet=null;Core?.Stop();}
+    public async Task ExitWebsite() { if(WebsiteFullscreen && Core!=null) await Core.ExecuteScriptAsync("document.fullscreenElement && document.exitFullscreen()"); }
+    public void Dispose() { if(dead)return;dead=true;timer.Stop();life.Cancel();view.Dispose();life.Dispose(); }
+}
