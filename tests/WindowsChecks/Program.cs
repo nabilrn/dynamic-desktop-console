@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
 using Ddc;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
 namespace WindowsChecks;
@@ -73,6 +75,63 @@ static class Program
 
     static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(90);
 
+    static async Task ClickFixture(CoreWebView2 core, string id)
+    {
+        // Dispatch a trusted pointer gesture to the actual fixture button after focusing its view.
+        using var point = JsonDocument.Parse(
+            await core.ExecuteScriptAsync(
+                "(()=>{const b=document.getElementById('"
+                    + id
+                    + "');b.scrollIntoView();const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"
+            )
+        );
+        var x = point.RootElement[0].GetDouble();
+        var y = point.RootElement[1].GetDouble();
+        foreach (var type in new[] { "mousePressed", "mouseReleased" })
+            await core.CallDevToolsProtocolMethodAsync(
+                "Input.dispatchMouseEvent",
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        type,
+                        x,
+                        y,
+                        button = "left",
+                        clickCount = 1,
+                    }
+                )
+            );
+    }
+
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern nint FindWindow(string cls, string title);
+
+    [DllImport("user32")]
+    static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
+    [DllImport("user32")]
+    static extern bool PostMessage(nint hwnd, uint msg, nint wParam, nint lParam);
+
+    static async Task ApproveFixtureDialog()
+    {
+        var start = Stopwatch.StartNew();
+        while (start.Elapsed < TimeSpan.FromSeconds(20))
+        {
+            var hwnd = FindWindow("#32770", "Browser sign-in");
+            if (
+                hwnd != 0
+                && GetWindowThreadProcessId(hwnd, out var pid) != 0
+                && pid == Environment.ProcessId
+            )
+            {
+                PostMessage(hwnd, 0x111, 6, 0);
+                return; // IDYES on this test process's consent prompt
+            }
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("Sign-in popup did not ask for operator approval.");
+    }
+
     static async Task Exercise()
     {
         var owner = new Window { Width = 800, Height = 600 };
@@ -116,28 +175,7 @@ static class Program
             owner.Activate();
             ((WebView2)a.Surface.Children[^1]).Focus();
             await a.Core!.CallDevToolsProtocolMethodAsync("Page.bringToFront", "{}");
-            // Dispatch a trusted pointer gesture to the actual fixture button after focusing its view.
-            using var point = JsonDocument.Parse(
-                await a.Core.ExecuteScriptAsync(
-                    "(()=>{const b=document.querySelector('#full');b.scrollIntoView();const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"
-                )
-            );
-            var x = point.RootElement[0].GetDouble();
-            var y = point.RootElement[1].GetDouble();
-            foreach (var type in new[] { "mousePressed", "mouseReleased" })
-                await a.Core.CallDevToolsProtocolMethodAsync(
-                    "Input.dispatchMouseEvent",
-                    JsonSerializer.Serialize(
-                        new
-                        {
-                            type,
-                            x,
-                            y,
-                            button = "left",
-                            clickCount = 1,
-                        }
-                    )
-                );
+            await ClickFixture(a.Core, "full");
             Console.WriteLine(
                 "Fullscreen fixture "
                     + await a.Core.ExecuteScriptAsync(
@@ -151,6 +189,23 @@ static class Program
             );
             await a.ExitWebsite();
             await Until(() => !a.WebsiteFullscreen);
+            await a.Core.ExecuteScriptAsync("localStorage.setItem('ddc-fixture','test marker')");
+            var approve = Task.Run(ApproveFixtureDialog);
+            await ClickFixture(a.Core, "popup");
+            await approve;
+            await Until(() =>
+                owner.OwnedWindows.Cast<Window>().Any(w => w.Title.EndsWith("127.0.0.1"))
+            );
+            var popup = owner.OwnedWindows.Cast<Window>().Single();
+            var popupView = (WebView2)popup.Content;
+            await Until(() => popupView.CoreWebView2.Source.Contains("signin=1"));
+            Check(
+                await popupView.CoreWebView2.ExecuteScriptAsync(
+                    "localStorage.getItem('ddc-fixture')"
+                ) == "\"test marker\"",
+                "approved popup reuses fixture identity on operator window"
+            );
+            popup.Close();
             a.Go("http://127.0.0.1:8765/?panel=updated");
             await Until(() => a.State == "Loaded" && a.Core.Source.EndsWith("updated"));
             Check(
