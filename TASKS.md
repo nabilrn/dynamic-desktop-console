@@ -9,6 +9,8 @@
 - [x] Navigation retry budget, explicit retry, staggered GET refresh, staged initialization, browser/renderer failure recovery and single-instance activation.
 - [x] Windows CI, locked restore, Release build, framework-dependent ZIP, SHA-256, packaged controller test, real WebView2 tests, fixture and physical acceptance runbook.
 
+- [x] Verified actual browser shortcut forwarding, scoped HTML fullscreen, shared-profile popup consent, secure TLS failure, denied geolocation, HTTP Retry-After, renderer/runtime recovery and native move suppression on hosted Windows.
+
 ## Release gates still requiring evidence
 
 - [ ] AC-01–03, 10–12, 18–19 on physical extended displays. Observe both outputs during real disconnect, reconnect, Duplicate/Extend, sleep/lock/unlock and resolution changes. Include negative-origin portrait and mixed DPI.
