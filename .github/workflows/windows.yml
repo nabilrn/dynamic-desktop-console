@@ -3,11 +3,13 @@ on:
   push:
     branches-ignore: [main]
   pull_request:
+    types: [opened, reopened, synchronize]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -45,6 +47,7 @@ jobs:
             for ($i=0; $i -lt 20; $i++) {
               try { Invoke-WebRequest http://127.0.0.1:8765/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
             }
+            ./tests/Test-Controller.ps1 -Executable (Resolve-Path artifacts/app/DynamicDesktopConsole.exe)
             dotnet run --project tests/WindowsChecks -c Release --no-build
             exit $LASTEXITCODE
           } finally { Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue }

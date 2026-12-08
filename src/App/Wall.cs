@@ -3,103 +3,204 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+
 namespace Ddc;
+
 internal sealed class Wall : Window
 {
-    readonly Canvas canvas=new(){ClipToBounds=true,Background=Brushes.Black};
-    readonly Dictionary<int,BrowserTile> tiles=[];
-    readonly Dictionary<Guid,int> crashes=[];
+    readonly Canvas canvas = new() { ClipToBounds = true, Background = Brushes.Black };
+    readonly Dictionary<int, BrowserTile> tiles = [];
+    readonly Dictionary<Guid, int> crashes = [];
     readonly Profile profile;
     readonly BrowserSession session;
-    readonly Action changed,unsafeTarget;
+    readonly Action changed,
+        unsafeTarget;
     readonly Action<int> selected;
     readonly Display target;
-    bool placed,closing,restarting;
+    bool placed,
+        closing,
+        restarting;
     int runtimeRestarts;
-    public int? FocusSlot {get;private set;}
-    public BrowserTile? At(int slot)=>tiles.GetValueOrDefault(slot);
-    public Wall(Profile profile,Display target,BrowserSession session,Action changed,Action<int> selected,Action unsafeTarget)
+    public int? FocusSlot { get; private set; }
+
+    public BrowserTile? At(int slot) => tiles.GetValueOrDefault(slot);
+
+    public Wall(
+        Profile profile,
+        Display target,
+        BrowserSession session,
+        Action changed,
+        Action<int> selected,
+        Action unsafeTarget
+    )
     {
-        this.profile=profile;this.target=target;this.session=session;this.changed=changed;this.selected=selected;this.unsafeTarget=unsafeTarget;
-        WindowStyle=WindowStyle.None; ResizeMode=ResizeMode.NoResize; ShowActivated=false;ShowInTaskbar=false;Topmost=!target.Primary;
-        Background=Brushes.Black;Content=canvas;WindowStartupLocation=WindowStartupLocation.Manual;
-        Closed+=(_,_)=>{closing=true;foreach(var tile in tiles.Values) tile.Dispose();tiles.Clear();session.CloseDialogs();};
+        this.profile = profile;
+        this.target = target;
+        this.session = session;
+        this.changed = changed;
+        this.selected = selected;
+        this.unsafeTarget = unsafeTarget;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        ShowActivated = false;
+        ShowInTaskbar = false;
+        Topmost = !target.Primary;
+        Background = Brushes.Black;
+        Content = canvas;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        Closed += (_, _) =>
+        {
+            closing = true;
+            foreach (var tile in tiles.Values)
+                tile.Dispose();
+            tiles.Clear();
+            session.CloseDialogs();
+        };
     }
+
     public void Present()
     {
-        var handle=new WindowInteropHelper(this).EnsureHandle();
+        var handle = new WindowInteropHelper(this).EnsureHandle();
         HwndSource.FromHwnd(handle).AddHook(Hook);
         Show(); // No web content until the monitor is positively matched and placement succeeds.
-        Displays.Place(this,target.Area);
-        if(!Displays.Read().Any(d=>d==target) || !BoundsMatch(handle)) throw new InvalidOperationException("Display changed during start.");
-        placed=true;Sync();
+        Displays.Place(this, target.Area);
+        if (!Displays.Read().Any(d => d == target) || !BoundsMatch(handle))
+            throw new InvalidOperationException("Display changed during start.");
+        placed = true;
+        Sync();
     }
-    [StructLayout(LayoutKind.Sequential)] struct NativeRect {public int X,Y,Right,Bottom;}
-    [DllImport("user32")] static extern bool GetWindowRect(nint h,out NativeRect rect);
-    [DllImport("user32")] static extern bool ShowWindow(nint h,int cmd);
-    bool BoundsMatch(nint h)=>GetWindowRect(h,out var r) && new Bounds(r.X,r.Y,r.Right-r.X,r.Bottom-r.Y)==target.Area;
-    nint Hook(nint h,int msg,nint wp,nint lp,ref bool handled)
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeRect
     {
-        if(placed && !closing && (msg is 0x7e or 0x2e0 || msg==0x47 && !BoundsMatch(h))) {
-            placed=false; ShowWindow(h,0);Dispatcher.BeginInvoke(unsafeTarget);
+        public int X,
+            Y,
+            Right,
+            Bottom;
+    }
+
+    [DllImport("user32")]
+    static extern bool GetWindowRect(nint h, out NativeRect rect);
+
+    [DllImport("user32")]
+    static extern bool ShowWindow(nint h, int cmd);
+
+    bool BoundsMatch(nint h) =>
+        GetWindowRect(h, out var r)
+        && new Bounds(r.X, r.Y, r.Right - r.X, r.Bottom - r.Y) == target.Area;
+
+    nint Hook(nint h, int msg, nint wp, nint lp, ref bool handled)
+    {
+        if (placed && !closing && (msg is 0x7e or 0x2e0 || msg == 0x47 && !BoundsMatch(h)))
+        {
+            placed = false;
+            ShowWindow(h, 0);
+            Dispatcher.BeginInvoke(unsafeTarget);
         }
         return 0;
     }
+
     public void Sync()
     {
-        if(closing || !placed)return;
-        foreach(int slot in tiles.Keys.ToArray()) {
-            var m=profile.Panels.FirstOrDefault(x=>x.Slot==slot);
-            if(m==null || m!=tiles[slot].Model) Remove(slot);
+        if (closing || !placed)
+            return;
+        foreach (int slot in tiles.Keys.ToArray())
+        {
+            var m = profile.Panels.FirstOrDefault(x => x.Slot == slot);
+            if (m == null || m != tiles[slot].Model)
+                Remove(slot);
         }
-        if(FocusSlot is int f && !tiles.ContainsKey(f)) FocusSlot=null;
-        foreach(var p in profile.Panels.Where(x=>x.Slot!=null)) {
-            int slot=p.Slot!.Value;
-            if(!tiles.ContainsKey(slot)) Add(p);
+        if (FocusSlot is int f && !tiles.ContainsKey(f))
+            FocusSlot = null;
+        foreach (var p in profile.Panels.Where(x => x.Slot != null))
+        {
+            int slot = p.Slot!.Value;
+            if (!tiles.ContainsKey(slot))
+                Add(p);
             tiles[slot].Apply();
         }
-        ArrangeTiles();changed();
+        ArrangeTiles();
+        changed();
     }
+
     void Add(Panel p)
     {
-        int slot=p.Slot!.Value;
-        var t=new BrowserTile(p,session,changed,()=>selected(slot),Recover);
-        tiles.Add(slot,t);canvas.Children.Add(t.Surface);_ = t.Start();
+        int slot = p.Slot!.Value;
+        var t = new BrowserTile(p, session, changed, () => selected(slot), Recover);
+        tiles.Add(slot, t);
+        canvas.Children.Add(t.Surface);
+        _ = t.Start();
     }
-    void Remove(int slot) {var tile=tiles[slot];tiles.Remove(slot);tile.Dispose();canvas.Children.Remove(tile.Surface);}
-    void Recover(BrowserTile t,bool shared)
+
+    void Remove(int slot)
     {
-        if(closing || !placed || restarting)return;
-        if(shared) {
-            if(runtimeRestarts++>=2)return;
-            restarting=true;
-            foreach(int slot in tiles.Keys.ToArray())Remove(slot);
-            session.Reset();restarting=false;Sync();
-        } else {
-            int count=crashes.GetValueOrDefault(t.Model.Id);
-            if(count>=2)return;
-            crashes[t.Model.Id]=count+1;Remove(t.Model.Home);Sync();
+        var tile = tiles[slot];
+        tiles.Remove(slot);
+        tile.Dispose();
+        canvas.Children.Remove(tile.Surface);
+    }
+
+    void Recover(BrowserTile t, bool shared)
+    {
+        if (closing || !placed || restarting)
+            return;
+        if (shared)
+        {
+            if (runtimeRestarts++ >= 2)
+                return;
+            restarting = true;
+            foreach (int slot in tiles.Keys.ToArray())
+                Remove(slot);
+            session.Reset();
+            restarting = false;
+            Sync();
+        }
+        else
+        {
+            int count = crashes.GetValueOrDefault(t.Model.Id);
+            if (count >= 2)
+                return;
+            crashes[t.Model.Id] = count + 1;
+            Remove(t.Model.Home);
+            Sync();
         }
     }
+
     public void ManualRetry(int slot)
     {
-        if(At(slot) is not {} tile)return;
-        if(tile.Core==null || tile.State=="Crashed") {crashes.Remove(tile.Model.Id);Remove(slot);Sync();}
-        else tile.Reload();
+        if (At(slot) is not { } tile)
+            return;
+        if (tile.Core == null || tile.State == "Crashed")
+        {
+            crashes.Remove(tile.Model.Id);
+            Remove(slot);
+            Sync();
+        }
+        else
+            tile.Reload();
     }
+
     public void FocusPanel(int? slot)
     {
-        FocusSlot=slot==FocusSlot || slot==null || !tiles.ContainsKey(slot.Value)?null:slot;
-        ArrangeTiles();changed();
+        FocusSlot =
+            slot == FocusSlot || slot == null || !tiles.ContainsKey(slot.Value) ? null : slot;
+        ArrangeTiles();
+        changed();
     }
+
     void ArrangeTiles()
     {
-        var bounds=target.Area with {X=0,Y=0};var dpi=VisualTreeHelper.GetDpi(this);
-        foreach(var (slot,t) in tiles) {
-            var b=FocusSlot==slot?bounds:profile.Layout.Tile(bounds,slot);
-            t.Surface.Visibility=FocusSlot==null || FocusSlot==slot?Visibility.Visible:Visibility.Collapsed;
-            Canvas.SetLeft(t.Surface,b.X/dpi.DpiScaleX);Canvas.SetTop(t.Surface,b.Y/dpi.DpiScaleY);
-            t.Surface.Width=b.Width/dpi.DpiScaleX;t.Surface.Height=b.Height/dpi.DpiScaleY;
+        var bounds = target.Area with { X = 0, Y = 0 };
+        var dpi = VisualTreeHelper.GetDpi(this);
+        foreach (var (slot, t) in tiles)
+        {
+            var b = FocusSlot == slot ? bounds : profile.Layout.Tile(bounds, slot);
+            t.Surface.Visibility =
+                FocusSlot == null || FocusSlot == slot ? Visibility.Visible : Visibility.Collapsed;
+            Canvas.SetLeft(t.Surface, b.X / dpi.DpiScaleX);
+            Canvas.SetTop(t.Surface, b.Y / dpi.DpiScaleY);
+            t.Surface.Width = b.Width / dpi.DpiScaleX;
+            t.Surface.Height = b.Height / dpi.DpiScaleY;
         }
     }
 }

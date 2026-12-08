@@ -1,84 +1,254 @@
+using System.Diagnostics;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
-using System.Diagnostics;
 using Ddc;
-using System.Text.Json;
 using Microsoft.Web.WebView2.Wpf;
+
 namespace WindowsChecks;
+
 static class Program
 {
-    static void Check(bool condition,string message){if(!condition)throw new Exception(message);Console.WriteLine("PASS "+message);}
-    [STAThread]static int Main()
+    static void Check(bool condition, string message)
     {
-        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};int result=1;
-        app.Dispatcher.BeginInvoke(async ()=>{
-            try{await Exercise();result=0;}catch(Exception e){Console.Error.WriteLine(e);}finally{app.Shutdown();}
+        if (!condition)
+            throw new Exception(message);
+        Console.WriteLine("PASS " + message);
+    }
+
+    [STAThread]
+    static int Main()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        int result = 1;
+        app.Dispatcher.BeginInvoke(async () =>
+        {
+            try
+            {
+                await Exercise();
+                result = 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(e);
+            }
+            finally
+            {
+                app.Shutdown();
+            }
         });
-        app.Run();return result;
+        app.Run();
+        return result;
     }
-    static async Task Until(Func<bool> test){
-        var sw=Stopwatch.StartNew();while(!test()){if(sw.Elapsed>TotalTimeout)throw new TimeoutException("Expected browser state did not arrive.");await Task.Delay(100);}
+
+    static async Task Until(Func<bool> test)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!test())
+        {
+            if (sw.Elapsed > TotalTimeout)
+                throw new TimeoutException("Expected browser state did not arrive.");
+            await Task.Delay(100);
+        }
     }
+
     sealed class ScratchProfile : IDisposable
     {
-        public string Path {get;}=System.IO.Directory.CreateTempSubdirectory("ddc-smoke-").FullName;
-        public void Dispose(){try{System.IO.Directory.Delete(Path,true);}catch(System.IO.IOException){}catch(UnauthorizedAccessException){}}
+        public string Path { get; } =
+            System.IO.Directory.CreateTempSubdirectory("ddc-smoke-").FullName;
+
+        public void Dispose()
+        {
+            try
+            {
+                System.IO.Directory.Delete(Path, true);
+            }
+            catch (System.IO.IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
-    static readonly TimeSpan TotalTimeout=TimeSpan.FromSeconds(90);
+
+    static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(90);
+
     static async Task Exercise()
     {
-        var owner=new Window{Width=800,Height=600};var grid=new System.Windows.Controls.Primitives.UniformGrid{Columns=3,Rows=3};owner.Content=grid;owner.Show();
+        var owner = new Window { Width = 800, Height = 600 };
+        var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Rows = 3 };
+        owner.Content = grid;
+        owner.Show();
         using var browserData = new ScratchProfile();
-        var session=new BrowserSession(owner,browserData.Path);var tiles=new List<BrowserTile>();
-        try{
-            for(int i=0;i<9;i++){
-                var model=new Panel{Home=i,Slot=i,Name=$"Fixture {i}",StartupUrl=$"http://127.0.0.1:8765/?panel={i}",Zoom=i==0?.75:i==1?1.25:1};
-                var t=new BrowserTile(model,session,()=>{},()=>{},(_,_)=>{});tiles.Add(t);grid.Children.Add(t.Surface);
+        var session = new BrowserSession(owner, browserData.Path);
+        var tiles = new List<BrowserTile>();
+        try
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                var model = new Panel
+                {
+                    Home = i,
+                    Slot = i,
+                    Name = $"Fixture {i}",
+                    StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
+                    Zoom =
+                        i == 0 ? .75
+                        : i == 1 ? 1.25
+                        : 1,
+                };
+                var t = new BrowserTile(model, session, () => { }, () => { }, (_, _) => { });
+                tiles.Add(t);
+                grid.Children.Add(t.Surface);
             }
-            await Task.WhenAll(tiles.Select(t=>t.Start()));await Until(()=>tiles.All(t=>t.State=="Loaded"));
-            Check(tiles.Select(t=>t.Core).Distinct().Count()==9,"nine independently navigated WebViews");
-            var a=tiles[0];var b=tiles[1];var width=b.Surface.ActualWidth;var stamp=await b.Core!.ExecuteScriptAsync("window.instance");
-            var bView=(Microsoft.Web.WebView2.Wpf.WebView2)b.Surface.Children[^1];
-            Check(Math.Abs(bView.ZoomFactor-1.25)<.001,"independent zoom");
-            owner.Activate();((WebView2)a.Surface.Children[^1]).Focus();
-            await a.Core!.CallDevToolsProtocolMethodAsync("Page.bringToFront","{}");
+            await Task.WhenAll(tiles.Select(t => t.Start()));
+            await Until(() => tiles.All(t => t.State == "Loaded"));
+            Check(
+                tiles.Select(t => t.Core).Distinct().Count() == 9,
+                "nine independently navigated WebViews"
+            );
+            var a = tiles[0];
+            var b = tiles[1];
+            var width = b.Surface.ActualWidth;
+            var stamp = await b.Core!.ExecuteScriptAsync("window.instance");
+            var bView = (Microsoft.Web.WebView2.Wpf.WebView2)b.Surface.Children[^1];
+            Check(Math.Abs(bView.ZoomFactor - 1.25) < .001, "independent zoom");
+            owner.Activate();
+            ((WebView2)a.Surface.Children[^1]).Focus();
+            await a.Core!.CallDevToolsProtocolMethodAsync("Page.bringToFront", "{}");
             // Dispatch a trusted pointer gesture to the actual fixture button after focusing its view.
-            using var point=JsonDocument.Parse(await a.Core.ExecuteScriptAsync(
-                "(()=>{const b=document.querySelector('#full');b.scrollIntoView();const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"));
-            var x=point.RootElement[0].GetDouble();var y=point.RootElement[1].GetDouble();
-            foreach(var type in new[]{"mousePressed","mouseReleased"})
-                await a.Core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new{type,x,y,button="left",clickCount=1}));
-            Console.WriteLine("Fullscreen fixture "+await a.Core.ExecuteScriptAsync(
-                "({focused:document.hasFocus(), enabled:document.fullscreenEnabled, active:!!document.fullscreenElement, error:window.fullError||null})"));
-            await Until(()=>a.WebsiteFullscreen);
-            Check(!b.WebsiteFullscreen && b.Surface.ActualWidth==width,"HTML fullscreen is contained");
-            await a.ExitWebsite();await Until(()=>!a.WebsiteFullscreen);
-            a.Go("http://127.0.0.1:8765/?panel=updated");await Until(()=>a.State=="Loaded" && a.Core.Source.EndsWith("updated"));
-            Check(await b.Core.ExecuteScriptAsync("window.instance")==stamp,"neighbor retains its document");
-            Check(!a.Core.Settings.IsWebMessageEnabled && !a.Core.Settings.AreHostObjectsAllowed,"page bridge disabled");
-            var displays=Displays.Read();Check(displays.Count>0,"Windows display enumeration");
-            Console.WriteLine("Unique display targets: "+displays.Count(d=>d.Unique));
+            using var point = JsonDocument.Parse(
+                await a.Core.ExecuteScriptAsync(
+                    "(()=>{const b=document.querySelector('#full');b.scrollIntoView();const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"
+                )
+            );
+            var x = point.RootElement[0].GetDouble();
+            var y = point.RootElement[1].GetDouble();
+            foreach (var type in new[] { "mousePressed", "mouseReleased" })
+                await a.Core.CallDevToolsProtocolMethodAsync(
+                    "Input.dispatchMouseEvent",
+                    JsonSerializer.Serialize(
+                        new
+                        {
+                            type,
+                            x,
+                            y,
+                            button = "left",
+                            clickCount = 1,
+                        }
+                    )
+                );
+            Console.WriteLine(
+                "Fullscreen fixture "
+                    + await a.Core.ExecuteScriptAsync(
+                        "({focused:document.hasFocus(), enabled:document.fullscreenEnabled, active:!!document.fullscreenElement, error:window.fullError||null})"
+                    )
+            );
+            await Until(() => a.WebsiteFullscreen);
+            Check(
+                !b.WebsiteFullscreen && b.Surface.ActualWidth == width,
+                "HTML fullscreen is contained"
+            );
+            await a.ExitWebsite();
+            await Until(() => !a.WebsiteFullscreen);
+            a.Go("http://127.0.0.1:8765/?panel=updated");
+            await Until(() => a.State == "Loaded" && a.Core.Source.EndsWith("updated"));
+            Check(
+                await b.Core.ExecuteScriptAsync("window.instance") == stamp,
+                "neighbor retains its document"
+            );
+            Check(
+                !a.Core.Settings.IsWebMessageEnabled && !a.Core.Settings.AreHostObjectsAllowed,
+                "page bridge disabled"
+            );
+            var displays = Displays.Read();
+            Check(displays.Count > 0, "Windows display enumeration");
+            Console.WriteLine("Unique display targets: " + displays.Count(d => d.Unique));
             // Only test-fixture pages occupy this explicitly invoked test window.
-            foreach(var t in tiles)t.Dispose();tiles.Clear();grid.Children.Clear();
-            var target=displays.First(d=>d.Primary);
-            var profile=new Profile();profile.Resize(new(3,3));
-            for(int i=0;i<9;i++)profile.Panels.Add(new Ddc.Panel{Slot=i,Home=i,Name=$"Tile {i}",StartupUrl=$"http://127.0.0.1:8765/?panel={i}"});
-            var wall=new Wall(profile,target,session,()=>{},_=>{},()=>throw new Exception("Test display changed"));
-            try{
-                wall.Present();await Until(()=>Enumerable.Range(0,9).All(i=>wall.At(i)?.State=="Loaded"));
-                var first=wall.At(0)!;string instance=await first.Core!.ExecuteScriptAsync("window.instance");
-                var original=first.Surface.Width;var before=first.Model.Clean;
-                wall.FocusPanel(0);Check(first.Surface.Width>original && wall.At(1)!.Surface.Visibility==Visibility.Collapsed,"display focus resizes existing view");
-                wall.FocusPanel(null);Check(first.Surface.Width==original && first.Model.Clean==before,"restore grid and mode");
-                profile.Resize(new(2,2));wall.Sync();Check(wall.At(8)==null && profile.Panels[8].Slot==null,"deactivate out-of-grid view");
-                profile.Resize(new(3,3));wall.Sync();await Until(()=>wall.At(8)?.State=="Loaded");
-                Check(ReferenceEquals(first,wall.At(0)) && await first.Core.ExecuteScriptAsync("window.instance")==instance,"focus and grid reflow preserve live document");
-                var resource=first.Core.Environment.CreateWebResourceResponse(null,403,"Forbidden","");
-                first.Core.AddWebResourceRequestedFilter("*blocked-test*",Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Document);
-                first.Core.WebResourceRequested+=(_,e)=>{if(e.Request.Uri.Contains("blocked-test"))e.Response=resource;};
-                first.Go("http://127.0.0.1:8765/blocked-test");await Until(()=>first.State=="Navigation Failed");
-                Check(wall.At(1)?.State=="Loaded","HTTP denial stays within affected panel");
-            }finally{wall.Close();}
-        }finally{foreach(var t in tiles)t.Dispose();owner.Close();}
+            foreach (var t in tiles)
+                t.Dispose();
+            tiles.Clear();
+            grid.Children.Clear();
+            var target = displays.First(d => d.Primary);
+            var profile = new Profile();
+            profile.Resize(new(3, 3));
+            for (int i = 0; i < 9; i++)
+                profile.Panels.Add(
+                    new Ddc.Panel
+                    {
+                        Slot = i,
+                        Home = i,
+                        Name = $"Tile {i}",
+                        StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
+                    }
+                );
+            var wall = new Wall(
+                profile,
+                target,
+                session,
+                () => { },
+                _ => { },
+                () => throw new Exception("Test display changed")
+            );
+            try
+            {
+                wall.Present();
+                await Until(() => Enumerable.Range(0, 9).All(i => wall.At(i)?.State == "Loaded"));
+                var first = wall.At(0)!;
+                string instance = await first.Core!.ExecuteScriptAsync("window.instance");
+                var original = first.Surface.Width;
+                var before = first.Model.Clean;
+                wall.FocusPanel(0);
+                Check(
+                    first.Surface.Width > original
+                        && wall.At(1)!.Surface.Visibility == Visibility.Collapsed,
+                    "display focus resizes existing view"
+                );
+                wall.FocusPanel(null);
+                Check(
+                    first.Surface.Width == original && first.Model.Clean == before,
+                    "restore grid and mode"
+                );
+                profile.Resize(new(2, 2));
+                wall.Sync();
+                Check(
+                    wall.At(8) == null && profile.Panels[8].Slot == null,
+                    "deactivate out-of-grid view"
+                );
+                profile.Resize(new(3, 3));
+                wall.Sync();
+                await Until(() => wall.At(8)?.State == "Loaded");
+                Check(
+                    ReferenceEquals(first, wall.At(0))
+                        && await first.Core.ExecuteScriptAsync("window.instance") == instance,
+                    "focus and grid reflow preserve live document"
+                );
+                var resource = first.Core.Environment.CreateWebResourceResponse(
+                    null,
+                    403,
+                    "Forbidden",
+                    ""
+                );
+                first.Core.AddWebResourceRequestedFilter(
+                    "*blocked-test*",
+                    Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Document
+                );
+                first.Core.WebResourceRequested += (_, e) =>
+                {
+                    if (e.Request.Uri.Contains("blocked-test"))
+                        e.Response = resource;
+                };
+                first.Go("http://127.0.0.1:8765/blocked-test");
+                await Until(() => first.State == "Navigation Failed");
+                Check(wall.At(1)?.State == "Loaded", "HTTP denial stays within affected panel");
+            }
+            finally
+            {
+                wall.Close();
+            }
+        }
+        finally
+        {
+            foreach (var t in tiles)
+                t.Dispose();
+            owner.Close();
+        }
     }
 }
