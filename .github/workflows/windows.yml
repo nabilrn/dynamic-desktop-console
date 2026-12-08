@@ -56,12 +56,20 @@ jobs:
       - name: Exercise packaged controller and nine real WebView2 controls
         shell: pwsh
         run: |
-          $fixture = Start-Process python -ArgumentList 'tests/fixture/serve.py' -PassThru
+          $stderr = Join-Path $env:RUNNER_TEMP fixture-stderr.txt
+          $fixture = Start-Process python -ArgumentList 'tests/fixture/serve.py' -RedirectStandardError $stderr -PassThru
           try {
+            $ready = $false
             for ($i=0; $i -lt 20; $i++) {
-              try { Invoke-WebRequest http://127.0.0.1:8765/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+              if ($fixture.HasExited) { Get-Content $stderr; throw 'Loopback fixture exited before startup' }
+              try { Invoke-WebRequest http://127.0.0.1:8765/ -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
             }
+            if (!$ready) { throw 'Loopback fixture failed its readiness check' }
             ./tests/Test-Controller.ps1 -Executable (Resolve-Path verified/DynamicDesktopConsole.exe)
             dotnet run --project tests/WindowsChecks -c Release --no-build
             exit $LASTEXITCODE
-          } finally { Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue }
+          } finally {
+            Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue
+            Get-Content $stderr -Tail 20
+            Get-Content "$env:LOCALAPPDATA/DynamicDesktopConsole/logs/*.jsonl" -Tail 25 -ErrorAction SilentlyContinue
+          }

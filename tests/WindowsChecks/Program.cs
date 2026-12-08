@@ -297,9 +297,19 @@ static class Program
                 first.Go("http://127.0.0.1:8765/blocked-test");
                 await Until(() => first.State == "Navigation Failed");
                 Check(wall.At(1)?.State == "Loaded", "HTTP denial stays within affected panel");
+                var tlsDecision =
+                    new TaskCompletionSource<CoreWebView2ServerCertificateErrorAction>(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                first.Core.ServerCertificateErrorDetected += (_, e) =>
+                    tlsDecision.TrySetResult(e.Action);
                 first.Go("https://127.0.0.1:8766/");
+                Check(
+                    await tlsDecision.Task.WaitAsync(TimeSpan.FromSeconds(20))
+                        == CoreWebView2ServerCertificateErrorAction.Cancel,
+                    "untrusted fixture certificate rejected"
+                );
                 await Until(() => first.State == "Navigation Failed");
-                Check(true, "untrusted fixture certificate rejected");
                 var retry = Stopwatch.StartNew();
                 first.Go("http://127.0.0.1:8765/retry-once?case=" + Guid.NewGuid().ToString("N"));
                 await Until(() => first.State == "Navigation Failed");

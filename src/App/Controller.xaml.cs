@@ -28,6 +28,7 @@ public partial class Controller : Window
     string runtime = "";
     Panel? Model => profile.Panels.FirstOrDefault(p => p.Slot == slot);
     BrowserTile? Tile => wall?.At(slot);
+    BrowserTile? VisibleSelection => wall?.FocusSlot is int focused ? wall.At(focused) : Tile;
 
     record Choice(Guid Id, string Name)
     {
@@ -472,8 +473,8 @@ public partial class Controller : Window
     {
         try
         {
-            if (Tile != null)
-                await Tile.ExitWebsite();
+            if (VisibleSelection is { } tile)
+                await tile.ExitWebsite();
         }
         catch (Exception ex)
         {
@@ -508,7 +509,7 @@ public partial class Controller : Window
             },
             (Key.Escape, false) => () =>
             {
-                if (Tile?.WebsiteFullscreen == true)
+                if (VisibleSelection?.WebsiteFullscreen == true)
                     ExitWebsiteClick(this, e);
                 else if (wall?.FocusSlot != null)
                     RestoreClick(this, e);

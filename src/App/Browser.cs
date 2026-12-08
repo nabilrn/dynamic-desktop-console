@@ -383,7 +383,7 @@ internal sealed class BrowserTile : IDisposable
 
     void Tick(object? s, EventArgs e)
     {
-        if (dead || Auth || view.IsKeyboardFocusWithin)
+        if (dead || Auth)
             return;
         if (scheduledGet != null && DateTime.UtcNow >= due)
         {
@@ -393,6 +393,7 @@ internal sealed class BrowserTile : IDisposable
         }
         else if (
             Model.RefreshSeconds >= 60
+            && !view.IsKeyboardFocusWithin
             && State == "Loaded"
             && DateTime.UtcNow >= refreshDue
             && knownGet != null
