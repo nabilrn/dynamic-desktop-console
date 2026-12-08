@@ -238,6 +238,46 @@ static class Program
                 first.Go("http://127.0.0.1:8765/blocked-test");
                 await Until(() => first.State == "Navigation Failed");
                 Check(wall.At(1)?.State == "Loaded", "HTTP denial stays within affected panel");
+                // This dedicated environment belongs exclusively to the smoke test's temporary directory.
+                var oldBrowser = (int)first.Core.BrowserProcessId;
+                using (var process = Process.GetProcessById(oldBrowser))
+                {
+                    Check(
+                        process.ProcessName == "msedgewebview2",
+                        "dedicated test browser identified"
+                    );
+                    process.Kill();
+                }
+                await Until(() =>
+                    wall.At(0) != first
+                    && Enumerable.Range(0, 9).All(i => wall.At(i)?.State == "Loaded")
+                );
+                Check(
+                    wall.At(0)!.Core!.BrowserProcessId != oldBrowser,
+                    "one shared runtime recovers nine assignments"
+                );
+                var rendererTile = wall.At(1)!;
+                try
+                {
+                    await rendererTile
+                        .Core!.CallDevToolsProtocolMethodAsync("Page.crash", "{}")
+                        .WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception ex)
+                    when (ex
+                            is TimeoutException
+                                or System.Runtime.InteropServices.COMException
+                                or InvalidOperationException
+                                or ArgumentException
+                    ) { }
+                await Until(() =>
+                    wall.At(1) != rendererTile
+                    && Enumerable.Range(0, 9).All(i => wall.At(i)?.State == "Loaded")
+                );
+                Check(
+                    wall.At(1)!.Core!.BrowserProcessId == wall.At(0)!.Core!.BrowserProcessId,
+                    "renderer failure recovers in shared environment"
+                );
             }
             finally
             {
