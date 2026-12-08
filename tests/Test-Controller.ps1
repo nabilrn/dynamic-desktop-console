@@ -75,11 +75,10 @@ public static class FixtureMouse {
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Display focus*' } 'Ctrl+F11 from live browser' | Out-Null
     $shell.SendKeys('{ESC}')
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Grid*' } 'Esc restore' | Out-Null
-    Click 'Stop wall' 
+    Click 'Stop wall'
     Wait-For { (Find-Control $id 'Notice').Current.Name -eq 'Wall stopped.' } 'visible Stop action' | Out-Null
     if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(10000) -or $proc.ExitCode -ne 0) { throw 'Packaged app failed graceful exit.' }
     Write-Output 'PASS packaged launch, accessible assignment editor, profile save, second launch, stop and clean exit'
 } finally {
     if (!$proc.HasExited) { [void]$proc.CloseMainWindow(); if (!$proc.WaitForExit(5000)) { $proc.Kill() } }
 }
-

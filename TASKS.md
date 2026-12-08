@@ -1,3 +1,20 @@
-- [x] Implement exact grid geometry, dormant assignments, URL validation and versioned atomic profile storage.
-- [ ] Connect controller, display lifecycle, browser views and recovery.
-- [ ] Build, exercise Windows CI, package and record hardware gates.
+# MVP acceptance work
+
+## Implemented
+
+- [x] Seven grid presets, nine independently configured WebView2 surfaces, deterministic physical tiles, manual diagonal and EDID-based recommendation.
+- [x] Explicit extended target, private controller, display identification, target identity checks, native move guard, lock pause, manual and opt-in resume.
+- [x] Separate website fullscreen, segment fullscreen and display focus. Controller navigation, keyboard accelerators, zoom, clear assignment and authentication indicators.
+- [x] Local profiles, dormant assignments, normal shared sign-in, consented operator popups, clear-all, startup/runtime detection and diagnostics export.
+- [x] Navigation retry budget, explicit retry, staggered GET refresh, staged initialization, browser/renderer failure recovery and single-instance activation.
+- [x] Windows CI, locked restore, Release build, framework-dependent ZIP, SHA-256, packaged controller test, real WebView2 tests, fixture and physical acceptance runbook.
+
+## Release gates still requiring evidence
+
+- [ ] AC-01–03, 10–12, 18–19 on physical extended displays. Observe both outputs during real disconnect, reconnect, Duplicate/Extend, sleep/lock/unlock and resolution changes. Include negative-origin portrait and mixed DPI.
+- [ ] AC-09, 15–17 with approved enterprise dashboards, real session expiry/MFA, enterprise TLS/proxy policy and managed-runtime prerequisites. Exercise missing runtime and deliberate removal of DDC data in a disposable Windows account.
+- [ ] NFR-01–07 and AC-22 on the specified Windows hardware. Collect 20 warm/cold samples, four/nine-view CPU and private working set, p95 transition timings and a 24-hour soak with visual observations. Use tests/Measure-Wall.ps1 after warmup.
+- [ ] NFR-09 and PRD section 14. Complete screen-reader/keyboard checks, five representative setup trials and fullscreen comprehension measurements.
+- [ ] Record observations and resolve failures before requesting release approval. Distribution licensing and signing ownership remain with the owner.
+
+Use docs/acceptance.md for the full AC-01–22 matrix. Simulated topology and hosted CI do not close the physical gates.

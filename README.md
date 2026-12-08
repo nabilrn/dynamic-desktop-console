@@ -45,4 +45,3 @@ dotnet publish src/App -c Release --no-restore --self-contained false -o artifac
 On a Windows test desktop run `python -m http.server 8765 --bind 127.0.0.1 --directory tests/fixture` in a second terminal, then `dotnet run --project tests/WindowsChecks -c Release --no-build`. The suite opens fixture windows on the primary screen, uses a temporary browser profile and closes the windows on completion. The fixture server is only a test dependency.
 
 See [PROGRESS.md](PROGRESS.md) for verified evidence, [TASKS.md](TASKS.md) for open release gates and [the acceptance runbook](docs/acceptance.md) for physical tests.
-

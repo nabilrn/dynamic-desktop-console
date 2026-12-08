@@ -5,11 +5,13 @@ on:
   pull_request:
     types: [opened, reopened, synchronize]
   workflow_dispatch:
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -39,7 +41,19 @@ jobs:
             artifacts/*.zip
             artifacts/*.sha256
           if-no-files-found: error
-      - name: Exercise nine real WebView2 controls
+      - uses: actions/download-artifact@v4
+        with:
+          name: DynamicDesktopConsole-0.1.0-win-x64
+          path: retrieved
+      - name: Verify downloaded ZIP and checksum
+        shell: pwsh
+        run: |
+          $zip = Get-Item retrieved/*.zip
+          $expected = ((Get-Content "$($zip.FullName).sha256" -Raw) -split '\s+')[0]
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
+          Expand-Archive $zip verified
+          Write-Output "Verified $($zip.Name) SHA-256 $expected"
+      - name: Exercise packaged controller and nine real WebView2 controls
         shell: pwsh
         run: |
           $fixture = Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','tests/fixture' -PassThru
@@ -47,8 +61,7 @@ jobs:
             for ($i=0; $i -lt 20; $i++) {
               try { Invoke-WebRequest http://127.0.0.1:8765/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
             }
-            ./tests/Test-Controller.ps1 -Executable (Resolve-Path artifacts/app/DynamicDesktopConsole.exe)
+            ./tests/Test-Controller.ps1 -Executable (Resolve-Path verified/DynamicDesktopConsole.exe)
             dotnet run --project tests/WindowsChecks -c Release --no-build
             exit $LASTEXITCODE
           } finally { Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue }
-

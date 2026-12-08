@@ -40,4 +40,3 @@ do {
     } | Export-Csv -NoTypeInformation -Append $OutputCsv
     Start-Sleep -Seconds $SampleSeconds
 } while ((Get-Date) -lt $end)
-
