@@ -4,5 +4,5 @@ document.querySelector('h1').textContent='Fixture '+slot;
 window.instance=crypto.randomUUID();
 function update(){const phase=Date.now()/30000+Number(slot);document.querySelector('polyline').setAttribute('points',Array.from({length:100},(_,i)=>i+','+(25+20*Math.sin(i/8+phase))).join(' '));value.textContent=Math.round(150+20*Math.sin(phase))}
 update();setInterval(update,30000);
-full.onclick=()=>document.documentElement.requestFullscreen();popup.onclick=()=>open(location.origin+'/?signin=1','signin');
+full.onclick=()=>document.documentElement.requestFullscreen().catch(e=>window.fullError=e.name);popup.onclick=()=>open(location.origin+'/?signin=1','signin');
 </script></html>

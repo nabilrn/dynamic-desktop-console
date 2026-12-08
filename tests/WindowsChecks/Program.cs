@@ -2,6 +2,8 @@ using System.Windows;
 using System.Windows.Threading;
 using System.Diagnostics;
 using Ddc;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Wpf;
 namespace WindowsChecks;
 static class Program
 {
@@ -38,7 +40,16 @@ static class Program
             var a=tiles[0];var b=tiles[1];var width=b.Surface.ActualWidth;var stamp=await b.Core!.ExecuteScriptAsync("window.instance");
             var bView=(Microsoft.Web.WebView2.Wpf.WebView2)b.Surface.Children[^1];
             Check(Math.Abs(bView.ZoomFactor-1.25)<.001,"independent zoom");
-            await a.Core!.CallDevToolsProtocolMethodAsync("Runtime.evaluate","{\"expression\":\"document.documentElement.requestFullscreen()\",\"userGesture\":true}");
+            owner.Activate();((WebView2)a.Surface.Children[^1]).Focus();
+            await a.Core!.CallDevToolsProtocolMethodAsync("Page.bringToFront","{}");
+            // Dispatch a trusted pointer gesture to the actual fixture button after focusing its view.
+            using var point=JsonDocument.Parse(await a.Core.ExecuteScriptAsync(
+                "(()=>{const b=document.querySelector('#full');b.scrollIntoView();const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"));
+            var x=point.RootElement[0].GetDouble();var y=point.RootElement[1].GetDouble();
+            foreach(var type in new[]{"mousePressed","mouseReleased"})
+                await a.Core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new{type,x,y,button="left",clickCount=1}));
+            Console.WriteLine("Fullscreen fixture "+await a.Core.ExecuteScriptAsync(
+                "({focused:document.hasFocus(), enabled:document.fullscreenEnabled, active:!!document.fullscreenElement, error:window.fullError||null})"));
             await Until(()=>a.WebsiteFullscreen);
             Check(!b.WebsiteFullscreen && b.Surface.ActualWidth==width,"HTML fullscreen is contained");
             await a.ExitWebsite();await Until(()=>!a.WebsiteFullscreen);
