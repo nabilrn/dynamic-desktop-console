@@ -64,7 +64,9 @@ jobs:
               choco install nsis --yes --no-progress
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            & $compiler packaging/windows.nsi
+            $payload = (Resolve-Path artifacts/app).Path
+            $output = Join-Path (Resolve-Path artifacts).Path 'DynamicDesktopConsole-Setup-x64.exe'
+            & $compiler "/DPayloadDir=$payload" "/DSetupPath=$output" (Resolve-Path packaging/windows.nsi).Path
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $installer = Get-Item artifacts/DynamicDesktopConsole-Setup-x64.exe
