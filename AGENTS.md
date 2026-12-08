@@ -1,0 +1,1 @@
+Read PRD.md in full and use TASKS.md and PROGRESS.md for current evidence. Work on develop/desktop-mvp. Keep main and production releases approval-only. Use .NET 10 LTS. Run the portable checks, cross-build Release x64, and inspect Windows CI on the exact application commit. Record hardware observations only from real equipment. Keep web content outside the host trust boundary.

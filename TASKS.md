@@ -1,0 +1,3 @@
+- [x] Implement exact grid geometry, dormant assignments, URL validation and versioned atomic profile storage.
+- [ ] Connect controller, display lifecycle, browser views and recovery.
+- [ ] Build, exercise Windows CI, package and record hardware gates.
