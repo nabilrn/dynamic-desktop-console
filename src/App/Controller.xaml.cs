@@ -74,6 +74,21 @@ public partial class Controller : Window
             "startup",
             $"{typeof(Controller).Assembly.GetName().Version} runtime {runtime}"
         );
+        if (Displays.Read().FirstOrDefault(d => d.Primary) is { } primary)
+        {
+            double scale = primary.Dpi / 96.0;
+            int width = Math.Min(primary.Area.Width, (int)Math.Ceiling(Width * scale));
+            int height = Math.Min(primary.Area.Height, (int)Math.Ceiling(Height * scale));
+            Displays.Place(
+                this,
+                new(
+                    primary.Area.X + (primary.Area.Width - width) / 2,
+                    primary.Area.Y + (primary.Area.Height - height) / 2,
+                    width,
+                    height
+                )
+            );
+        }
         Profiles();
         if (
             File.Exists(LastFile)
@@ -106,7 +121,13 @@ public partial class Controller : Window
         }
         if (msg == 0x7e || msg == 0x219 || msg == 0x2e0)
         {
-            if (wall != null && msg != 0x2e0)
+            if (
+                wall != null
+                && (
+                    msg == 0x7e
+                    || msg == 0x219 && Target is { } target && !Displays.Read().Contains(target)
+                )
+            )
                 Pause();
             Dispatcher.BeginInvoke(() => Guard(RefreshTargets));
         }
@@ -159,7 +180,7 @@ public partial class Controller : Window
         Saved.SelectedItem = items.FirstOrDefault(x => x.Id == profile.Id);
     }
 
-    void ReadProfile(Guid id)
+    bool ReadProfile(Guid id)
     {
         Profile next;
         try
@@ -173,7 +194,7 @@ public partial class Controller : Window
                     "Cannot read this profile. Open its last-known-good backup as a new copy? The original will be preserved."
                 )
             )
-                return;
+                return false;
             next = store.Load(id, true);
             next.Id = Guid.NewGuid();
             next.Name += " (recovered)";
@@ -181,6 +202,7 @@ public partial class Controller : Window
         Stop();
         profile = next;
         slot = 0;
+        return true;
     }
 
     void Bind()
@@ -649,9 +671,23 @@ public partial class Controller : Window
             profile.Id = old;
             throw;
         }
-        File.WriteAllText(LastFile, profile.Id.ToString());
+        RememberProfile();
         Profiles();
         Say("Saved " + profile.Name + ".");
+    }
+
+    void RememberProfile()
+    {
+        var temp = LastFile + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, profile.Id.ToString());
+            File.Move(temp, LastFile, true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
     }
 
     void SaveClick(object s, RoutedEventArgs e) => Guard(() => Save(false));
@@ -661,12 +697,12 @@ public partial class Controller : Window
     void LoadClick(object s, RoutedEventArgs e) =>
         Guard(() =>
         {
-            if (Saved.SelectedItem is Choice c)
+            if (Saved.SelectedItem is Choice c && ReadProfile(c.Id))
             {
-                ReadProfile(c.Id);
                 Bind();
                 RefreshTargets();
-                File.WriteAllText(LastFile, profile.Id.ToString());
+                if (profile.Id == c.Id)
+                    RememberProfile();
             }
         });
 

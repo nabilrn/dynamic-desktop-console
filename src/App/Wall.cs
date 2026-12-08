@@ -89,8 +89,37 @@ internal sealed class Wall : Window
         GetWindowRect(h, out var r)
         && new Bounds(r.X, r.Y, r.Right - r.X, r.Bottom - r.Y) == target.Area;
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowPosition
+    {
+        public nint Handle,
+            After;
+        public int X,
+            Y,
+            Width,
+            Height;
+        public uint Flags;
+    }
+
     nint Hook(nint h, int msg, nint wp, nint lp, ref bool handled)
     {
+        // Windows may move a top-level HWND before broadcasting WM_DISPLAYCHANGE.
+        // Hide in the pending WINDOWPOS transaction before an unexpected move becomes visible.
+        if (placed && !closing && msg == 0x46 && lp != 0)
+        {
+            var pos = Marshal.PtrToStructure<WindowPosition>(lp);
+            var area = target.Area;
+            bool moved = (pos.Flags & 2) == 0 && (pos.X != area.X || pos.Y != area.Y);
+            bool resized =
+                (pos.Flags & 1) == 0 && (pos.Width != area.Width || pos.Height != area.Height);
+            if (moved || resized)
+            {
+                placed = false;
+                pos.Flags = (pos.Flags | 0x80u | 3u) & ~0x40u;
+                Marshal.StructureToPtr(pos, lp, false);
+                Dispatcher.BeginInvoke(unsafeTarget);
+            }
+        }
         if (placed && !closing && (msg is 0x7e or 0x2e0 || msg == 0x47 && !BoundsMatch(h)))
         {
             placed = false;

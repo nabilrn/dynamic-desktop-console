@@ -9,6 +9,9 @@ namespace WindowsChecks;
 
 static class Program
 {
+    [System.Runtime.InteropServices.DllImport("user32")]
+    static extern bool IsWindowVisible(nint h);
+
     static void Check(bool condition, string message)
     {
         if (!condition)
@@ -179,13 +182,14 @@ static class Program
                         StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
                     }
                 );
+            bool pausedForPlacement = false;
             var wall = new Wall(
                 profile,
                 target,
                 session,
                 () => { },
                 _ => { },
-                () => throw new Exception("Test display changed")
+                () => pausedForPlacement = true
             );
             try
             {
@@ -277,6 +281,12 @@ static class Program
                 Check(
                     wall.At(1)!.Core!.BrowserProcessId == wall.At(0)!.Core!.BrowserProcessId,
                     "renderer failure recovers in shared environment"
+                );
+                Displays.Place(wall, target.Area with { X = target.Area.X + 16 });
+                await Until(() => pausedForPlacement);
+                Check(
+                    !IsWindowVisible(new System.Windows.Interop.WindowInteropHelper(wall).Handle),
+                    "unexpected native move hides the presentation window"
                 );
             }
             finally
