@@ -40,6 +40,7 @@ internal sealed class Wall : Window
         this.changed = changed;
         this.selected = selected;
         this.unsafeTarget = unsafeTarget;
+        Title = "Dynamic Desktop Console presentation";
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         ShowActivated = false;

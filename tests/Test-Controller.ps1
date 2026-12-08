@@ -39,7 +39,43 @@ try {
     Wait-For { (Find-Control $id 'Notice').Current.Name -like 'Saved CI acceptance fixture*' } 'saved profile' | Out-Null
     $second = Start-Process -FilePath $Executable -PassThru
     if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) { throw 'Second launch did not return to the existing controller.' }
-    Click 'Stop wall'
+    $targets = Find-Control $id 'Targets'
+    $targets.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $item = Wait-For {
+        $targets.FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem))
+    } 'virtual display option'
+    $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $targets.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    (Find-Control $id 'TestPrimary').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Click 'Start / Resume wall'
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Loaded*' } 'first live panel in packaged application' | Out-Null
+    Click 'Focus on display'
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Display focus*' } 'focused presentation' | Out-Null
+    Click 'Restore grid'
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Grid*' } 'controller restore action' | Out-Null
+    # Send shortcuts to the fixture browser only after explicitly activating the test wall.
+    $shell = New-Object -ComObject WScript.Shell
+    if (!$shell.AppActivate('Dynamic Desktop Console presentation')) { throw 'Test wall activation failed.' }
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class FixtureMouse {
+    [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, System.UIntPtr info);
+}
+'@
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    [void][FixtureMouse]::SetCursorPos([int]($screen.Width / 8),[int]($screen.Height / 3))
+    [FixtureMouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [FixtureMouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    $shell.SendKeys('{F11}')
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like 'Normal*' } 'F11 from live browser' | Out-Null
+    $shell.SendKeys('^{F11}')
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Display focus*' } 'Ctrl+F11 from live browser' | Out-Null
+    $shell.SendKeys('{ESC}')
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Grid*' } 'Esc restore' | Out-Null
+    Click 'Stop wall' 
     Wait-For { (Find-Control $id 'Notice').Current.Name -eq 'Wall stopped.' } 'visible Stop action' | Out-Null
     if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(10000) -or $proc.ExitCode -ne 0) { throw 'Packaged app failed graceful exit.' }
     Write-Output 'PASS packaged launch, accessible assignment editor, profile save, second launch, stop and clean exit'
