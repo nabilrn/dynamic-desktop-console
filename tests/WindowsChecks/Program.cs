@@ -17,11 +17,17 @@ static class Program
     static async Task Until(Func<bool> test){
         var sw=Stopwatch.StartNew();while(!test()){if(sw.Elapsed>TotalTimeout)throw new TimeoutException("Expected browser state did not arrive.");await Task.Delay(100);}
     }
+    sealed class ScratchProfile : IDisposable
+    {
+        public string Path {get;}=System.IO.Directory.CreateTempSubdirectory("ddc-smoke-").FullName;
+        public void Dispose(){try{System.IO.Directory.Delete(Path,true);}catch(System.IO.IOException){}catch(UnauthorizedAccessException){}}
+    }
     static readonly TimeSpan TotalTimeout=TimeSpan.FromSeconds(90);
     static async Task Exercise()
     {
         var owner=new Window{Width=800,Height=600};var grid=new System.Windows.Controls.Primitives.UniformGrid{Columns=3,Rows=3};owner.Content=grid;owner.Show();
-        var session=new BrowserSession(owner);var tiles=new List<BrowserTile>();
+        using var browserData = new ScratchProfile();
+        var session=new BrowserSession(owner,browserData.Path);var tiles=new List<BrowserTile>();
         try{
             for(int i=0;i<9;i++){
                 var model=new Panel{Home=i,Slot=i,Name=$"Fixture {i}",StartupUrl=$"http://127.0.0.1:8765/?panel={i}",Zoom=i==0?.75:i==1?1.25:1};
@@ -41,6 +47,27 @@ static class Program
             Check(!a.Core.Settings.IsWebMessageEnabled && !a.Core.Settings.AreHostObjectsAllowed,"page bridge disabled");
             var displays=Displays.Read();Check(displays.Count>0,"Windows display enumeration");
             Console.WriteLine("Unique display targets: "+displays.Count(d=>d.Unique));
+            // Only test-fixture pages occupy this explicitly invoked test window.
+            foreach(var t in tiles)t.Dispose();tiles.Clear();grid.Children.Clear();
+            var target=displays.First(d=>d.Primary);
+            var profile=new Profile();profile.Resize(new(3,3));
+            for(int i=0;i<9;i++)profile.Panels.Add(new Ddc.Panel{Slot=i,Home=i,Name=$"Tile {i}",StartupUrl=$"http://127.0.0.1:8765/?panel={i}"});
+            var wall=new Wall(profile,target,session,()=>{},_=>{},()=>throw new Exception("Test display changed"));
+            try{
+                wall.Present();await Until(()=>Enumerable.Range(0,9).All(i=>wall.At(i)?.State=="Loaded"));
+                var first=wall.At(0)!;string instance=await first.Core!.ExecuteScriptAsync("window.instance");
+                var original=first.Surface.Width;var before=first.Model.Clean;
+                wall.FocusPanel(0);Check(first.Surface.Width>original && wall.At(1)!.Surface.Visibility==Visibility.Collapsed,"display focus resizes existing view");
+                wall.FocusPanel(null);Check(first.Surface.Width==original && first.Model.Clean==before,"restore grid and mode");
+                profile.Resize(new(2,2));wall.Sync();Check(wall.At(8)==null && profile.Panels[8].Slot==null,"deactivate out-of-grid view");
+                profile.Resize(new(3,3));wall.Sync();await Until(()=>wall.At(8)?.State=="Loaded");
+                Check(ReferenceEquals(first,wall.At(0)) && await first.Core.ExecuteScriptAsync("window.instance")==instance,"focus and grid reflow preserve live document");
+                var resource=first.Core.Environment.CreateWebResourceResponse(null,403,"Forbidden","");
+                first.Core.AddWebResourceRequestedFilter("*blocked-test*",Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.Document);
+                first.Core.WebResourceRequested+=(_,e)=>{if(e.Request.Uri.Contains("blocked-test"))e.Response=resource;};
+                first.Go("http://127.0.0.1:8765/blocked-test");await Until(()=>first.State=="Navigation Failed");
+                Check(wall.At(1)?.State=="Loaded","HTTP denial stays within affected panel");
+            }finally{wall.Close();}
         }finally{foreach(var t in tiles)t.Dispose();owner.Close();}
     }
 }

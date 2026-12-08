@@ -45,7 +45,7 @@ public partial class Controller : Window
         Diagnostics.Write("startup",$"{typeof(Controller).Assembly.GetName().Version} runtime {runtime}");
         Profiles();
         if(File.Exists(LastFile) && Guid.TryParse(File.ReadAllText(LastFile),out var last) && store.List().Contains(last))
-            ReadProfile(last);
+            Guard(()=>ReadProfile(last));
         Bind();RefreshTargets();
         if(runtime=="") Say("Install the Microsoft Edge WebView2 Evergreen Runtime through your IT-approved channel, then restart.");
         if(profile.AutoStart && Target is {Primary:false,Unique:true}) Start();
@@ -124,7 +124,7 @@ public partial class Controller : Window
     void SelectSlot(int n){
         slot=n;PanelTitle.Text=$"Panel {n+1}";PanelName.Text=Model?.Name??"";Startup.Text=Model?.StartupUrl??"";
         Zoom.Text=((Model?.Zoom??1)*100).ToString("0.#");Interval.Text=(Model?.RefreshSeconds??0).ToString();
-        Address.Text=Tile?.Core?.Source??Model?.StartupUrl??"";Status();
+        Address.Text=Tile?.CurrentAddress??Model?.StartupUrl??"";Status();
     }
     void Status(){
         for(int i=0;i<Preview.Children.Count;i++){
@@ -132,6 +132,7 @@ public partial class Controller : Window
             var btn=(Button)Preview.Children[i];btn.Content=$"{i+1}  {p?.Name??"Empty"}\n{(t?.Auth==true?"Authentication required":t?.State??(p==null?"":"Ready"))}";
             btn.FontWeight=i==slot?FontWeights.Bold:FontWeights.Normal;
         }
+        PanelStatus.ToolTip=Tile?.CurrentAddress;
         PanelStatus.Text=$"{(Model?.Clean==false?"Normal":"Segment fullscreen")} · {(wall?.FocusSlot==slot?"Display focus":"Grid")}"+
             (Tile is {} t1?$" · {t1.State} · last successful navigation {t1.LastSuccess?.ToLocalTime().ToString("T")??"—"}":"");
     }
@@ -174,7 +175,8 @@ public partial class Controller : Window
         if(d==null || !d.Unique || !Displays.Read().Contains(d) || (d.Primary && TestPrimary.IsChecked!=true))
             throw new InvalidOperationException("Select a uniquely identified extended display, or explicitly enable primary-display testing.");
         profile.Validate();paused=false;
-        var w=new Wall(profile,d,session,Status,SelectSlot,()=>{Pause();Guard(RefreshTargets);});
+        Wall? w=null;
+        w=new Wall(profile,d,session,Status,SelectSlot,()=>{if(wall==w){Pause();Guard(RefreshTargets);}});
         wall=w;w.PreviewKeyDown+=Shortcut;w.Closed+=(_,_)=>{if(wall==w)wall=null;Status();};
         try{w.Present();Say("Presenting on "+d.Name+".");}catch{Stop();throw;}
     }

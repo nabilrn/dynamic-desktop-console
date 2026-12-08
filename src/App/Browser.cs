@@ -7,17 +7,18 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 namespace Ddc;
 
-internal sealed class BrowserSession(Window owner)
+internal sealed class BrowserSession(Window owner,string? dataDirectory=null)
 {
     Task<CoreWebView2Environment>? environment;
     readonly HashSet<Window> dialogs=[];
+    int generation;
     public readonly SemaphoreSlim Startup=new(2);
     public Task<CoreWebView2Environment> Environment()
     {
-        if(environment is null || environment.IsFaulted) environment=CoreWebView2Environment.CreateAsync(null,Path.Combine(ConsoleApp.Root,"webview2"));
+        if(environment is null || environment.IsFaulted) environment=CoreWebView2Environment.CreateAsync(null,dataDirectory??Path.Combine(ConsoleApp.Root,"webview2"));
         return environment;
     }
-    public void CloseDialogs() { foreach(var w in dialogs.ToArray()) w.Close(); }
+    public void CloseDialogs() { generation++; foreach(var w in dialogs.ToArray()) w.Close(); }
     public void Reset() { CloseDialogs(); environment=null; }
     public void Secure(CoreWebView2 core, bool allowPopup)
     {
@@ -33,11 +34,13 @@ internal sealed class BrowserSession(Window owner)
         core.NewWindowRequested+=(_,e)=>{
             e.Handled=true;
             if(!allowPopup || !e.IsUserInitiated || !Urls.Web(e.Uri)) return;
+            int requestGeneration=generation;
             var deferral=e.GetDeferral();
             owner.Dispatcher.BeginInvoke(async ()=>{
                 Window? popup=null;
                 try {
-                    if(!owner.IsVisible || MessageBox.Show(owner,$"Allow this sign-in window from {new Uri(e.Uri).GetLeftPart(UriPartial.Authority)}?","Browser sign-in",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+                    if(requestGeneration!=generation || !owner.IsVisible || MessageBox.Show(owner,$"Allow this sign-in window from {new Uri(e.Uri).GetLeftPart(UriPartial.Authority)}?","Browser sign-in",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+                    if(requestGeneration!=generation) return;
                     var view=new WebView2{AllowExternalDrop=false};
                     popup=new Window{Owner=owner,Title="Dashboard sign-in",Width=720,Height=640,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=view};
                     var w=popup; dialogs.Add(w);
@@ -60,7 +63,8 @@ internal sealed class BrowserTile : IDisposable
     public Panel Model {get;}
     public DockPanel Surface {get;}=new();
     readonly WebView2 view=new(){AllowExternalDrop=false};
-    readonly Button chrome=new(){HorizontalContentAlignment=HorizontalAlignment.Left};
+    readonly StackPanel chrome=new(){Orientation=Orientation.Horizontal,Background=System.Windows.SystemColors.ControlBrush};
+    readonly Button title=new();
     readonly TextBlock error=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(12),Foreground=System.Windows.Media.Brushes.White,Visibility=Visibility.Collapsed};
     readonly BrowserSession session;
     readonly Action changed;
@@ -74,13 +78,22 @@ internal sealed class BrowserTile : IDisposable
     bool dead;
     public bool Auth {get;private set;}
     public bool WebsiteFullscreen {get;private set;}
+    public string? CurrentAddress {get;private set;}
     public string State {get;private set;}="Initializing";
     public DateTime? LastSuccess {get;private set;}
     public CoreWebView2? Core => dead ? null : view.CoreWebView2;
     public BrowserTile(Panel model,BrowserSession session,Action changed,Action select,Action<BrowserTile,bool> failed)
     {
         Model=model; this.session=session;this.changed=changed;this.failed=failed;
-        chrome.Click+=(_,_)=>select(); view.GotKeyboardFocus+=(_,_)=>select();
+        title.Click+=(_,_)=>select();chrome.Children.Add(title);
+        void Control(string label,Action action){
+            var button=new Button{Content=label,Padding=new Thickness(4,1,4,1)};
+            button.Click+=(_,_)=>{select();action();};chrome.Children.Add(button);
+        }
+        Control("Back",()=>{if(Core?.CanGoBack==true)Core.GoBack();});
+        Control("Forward",()=>{if(Core?.CanGoForward==true)Core.GoForward();});
+        Control("Reload",Reload);Control("Stop",Stop);
+        view.GotKeyboardFocus+=(_,_)=>select();
         DockPanel.SetDock(chrome,Dock.Top);Surface.Children.Add(chrome);Surface.Children.Add(error);Surface.Children.Add(view);
         Apply(); timer.Tick+=Tick;
     }
@@ -93,6 +106,7 @@ internal sealed class BrowserTile : IDisposable
                 var env=await session.Environment(); ct.ThrowIfCancellationRequested();
                 await view.EnsureCoreWebView2Async(env); ct.ThrowIfCancellationRequested();
                 var core=view.CoreWebView2; session.Secure(core,true);
+                core.SourceChanged+=(_,_)=>{CurrentAddress=core.Source;changed();};
                 core.ContainsFullScreenElementChanged+=(_,_)=>{ WebsiteFullscreen=core.ContainsFullScreenElement; Apply(); changed(); };
                 core.NavigationStarting+=(_,e)=>{
                     if(dead || e.Cancel) return;
@@ -146,7 +160,7 @@ internal sealed class BrowserTile : IDisposable
     }
     public void Apply()
     {
-        chrome.Content=Model.Name+"  ·  Select panel"; chrome.Visibility=Model.Clean || WebsiteFullscreen ? Visibility.Collapsed:Visibility.Visible;
+        title.Content=Model.Name; chrome.Visibility=Model.Clean || WebsiteFullscreen ? Visibility.Collapsed:Visibility.Visible;
         if(Core!=null) view.ZoomFactor=Model.Zoom;
     }
     public void MarkAuth() { Auth=!Auth;scheduledGet=null;changed(); }

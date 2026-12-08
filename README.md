@@ -1,3 +1,48 @@
 # Dynamic Desktop Console
 
-Windows 11 controller for presenting independent WebView2 dashboards on one extended monitor. See PRD.md for acceptance criteria and PROGRESS.md for verification status.
+Dynamic Desktop Console presents up to nine independent web dashboards on one extended Windows display. The controller stays on the operator's desktop. Each dashboard has a real browser viewport, its own navigation history and zoom, and access to a shared per-user browser profile.
+
+## Install and run
+
+Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64) and Microsoft Edge WebView2 Evergreen Runtime. Install prerequisites through your organization's approved channels. Download the artifact from a successful **Windows build and verification** run, extract the outer Actions archive, and compare the inner ZIP's SHA-256 with the adjacent checksum using `Get-FileHash -Algorithm SHA256`. Extract the inner ZIP to a writable folder, then launch `DynamicDesktopConsole.exe`. This development package is unsigned.
+
+1. Press Win+P and choose **Extend**. Open the controller and choose **Identify displays** to confirm the target. Explicit primary-display testing is available for a single monitor.
+2. Choose the target and grid. Enter the diagonal if the display omits or misreports its size. **Use suggested grid** applies the recommendation. The tile dimensions are physical pixels. DPI, website layout and zoom determine the CSS viewport.
+3. Select a tile, enter its name and HTTP(S) startup URL, and choose **Apply assignment**. Repeat for other tiles. Select **Save profile**, then **Start / Resume wall**. Sign in directly in the browser. Only use approved sites and accounts.
+4. Use **Toggle segment fullscreen** to show or hide the selected tile's navigation controls. **Focus on display** enlarges that tile. **Restore grid** restores its neighbors. **Exit website fullscreen** exits a webpage's own fullscreen mode.
+5. Use **Stop wall** to return the display to the desktop. Save profile changes before closing. Last-used saved layouts reopen on launch. Automatic start and reconnect require a saved preference and a uniquely matched external display.
+
+| Shortcut while DDC has focus | Action |
+|---|---|
+| F11 | Toggle selected segment chrome |
+| Ctrl+F11 | Focus or restore selected panel |
+| Esc | Exit website fullscreen, display focus, then segment fullscreen on successive presses |
+| Ctrl+R or F5 | Reload selected panel |
+| Ctrl+L | Edit transient navigation address in controller |
+| Ctrl+0 | Reset selected zoom to 100% |
+
+## Operator notes
+
+**Loaded** records successful top-level navigation. A dashboard can still display stale data or a sign-in screen. Mark authentication required during sign-in. Periodic refresh defaults to off. Automatic retries use a bounded budget for transient transport failures on known operator-initiated GET navigations. Automatic refresh only revisits a known GET and pauses while the view has keyboard focus or is marked for authentication. Use manual reload for other pages.
+
+Profiles keep configured startup addresses separately from current browsing. Save ordinary dashboard addresses and avoid signed links. Normal sessions share the same Windows-user WebView2 cookie store and remain subject to expiry, MFA, proxy and IdP policy. User-initiated HTTP(S) popups require approval. Some providers disallow embedded browsers. Consult your identity administrator for compatibility. Clearing shared browser data can sign every dashboard out.
+
+If the display disappears or Windows locks, use the controller to select or resume the verified target. Check Windows display settings and the TV's PC/Just Scan setting for clipping. If a profile is unreadable, load the offered backup as a new copy. An unreadable original is preserved. Use **Export diagnostics** for local troubleshooting and review the ZIP before sharing.
+
+The application runs as a standard user. Its JSON profiles, rolling logs and dedicated browser data live under `%LOCALAPPDATA%\DynamicDesktopConsole`. To uninstall, close DDC and delete the extracted application directory. To also erase DDC profiles and shared sessions, delete only that DDC user-data directory.
+
+## Build and verify
+
+Install the SDK in `global.json`. From the repository root run:
+
+```powershell
+dotnet restore DynamicDesktopConsole.slnx --locked-mode
+dotnet build DynamicDesktopConsole.slnx -c Release --no-restore
+dotnet run --project tests/CoreChecks -c Release --no-build
+dotnet publish src/App -c Release --no-restore --self-contained false -o artifacts/app
+```
+
+On a Windows test desktop run `python -m http.server 8765 --bind 127.0.0.1 --directory tests/fixture` in a second terminal, then `dotnet run --project tests/WindowsChecks -c Release --no-build`. The suite opens fixture windows on the primary screen, uses a temporary browser profile and closes the windows on completion. The fixture server is only a test dependency.
+
+See [PROGRESS.md](PROGRESS.md) for verified evidence, [TASKS.md](TASKS.md) for open release gates and [the acceptance runbook](docs/acceptance.md) for physical tests.
+
