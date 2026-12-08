@@ -53,6 +53,29 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
           Expand-Archive $zip verified
           Write-Output "Verified $($zip.Name) SHA-256 $expected"
+      - name: Prepare per-user installer
+        shell: pwsh
+        run: |
+          if (Test-Path downloads/DynamicDesktopConsole-Setup-x64.exe) {
+            Copy-Item downloads/DynamicDesktopConsole-Setup-x64.exe artifacts/
+          } else {
+            $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+            if (!(Test-Path $compiler)) {
+              choco install nsis --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            & $compiler packaging/windows.nsi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $installer = Get-Item artifacts/DynamicDesktopConsole-Setup-x64.exe
+          Get-FileHash $installer | Format-List
+          $setup = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Installer failed' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: artifacts/DynamicDesktopConsole-Setup-x64.exe
+          archive: false
+          if-no-files-found: error
       - name: Exercise packaged controller and nine real WebView2 controls
         shell: pwsh
         run: |
@@ -65,7 +88,8 @@ jobs:
               try { Invoke-WebRequest http://127.0.0.1:8765/ -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
             }
             if (!$ready) { throw 'Loopback fixture failed its readiness check' }
-            ./tests/Test-Controller.ps1 -Executable (Resolve-Path verified/DynamicDesktopConsole.exe)
+            $installed = Join-Path $env:LOCALAPPDATA 'Programs/Dynamic Desktop Console/DynamicDesktopConsole.exe'
+            ./tests/Test-Controller.ps1 -Executable (Resolve-Path $installed)
             dotnet run --project tests/WindowsChecks -c Release --no-build
             exit $LASTEXITCODE
           } finally {

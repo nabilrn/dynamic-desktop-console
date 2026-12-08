@@ -2,6 +2,10 @@
 
 Dynamic Desktop Console presents up to nine independent web dashboards on one extended Windows display. The controller stays on the operator's desktop. Each dashboard has a real browser viewport, its own navigation history and zoom, and access to a shared per-user browser profile.
 
+## Windows installer
+
+Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** from Start. The unsigned development installer installs for the current user and supports removal through Installed apps. It requires the x64 .NET 10 Desktop Runtime and Microsoft Edge WebView2 Evergreen Runtime.
+
 ## Install and run
 
 Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64) and Microsoft Edge WebView2 Evergreen Runtime. Install prerequisites through your organization's approved channels. Download the artifact from a successful **Windows build and verification** run, extract the outer Actions archive, and compare the inner ZIP's SHA-256 with the adjacent checksum using `Get-FileHash -Algorithm SHA256`. Extract the inner ZIP to a writable folder, then launch `DynamicDesktopConsole.exe`. This development package is unsigned.
