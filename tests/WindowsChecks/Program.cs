@@ -22,7 +22,7 @@ static class Program
     }
 
     [STAThread]
-    static int Main()
+    static int Main(string[] args)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         int result = 1;
@@ -30,7 +30,8 @@ static class Program
         {
             try
             {
-                await Exercise();
+                if(args.Contains("--dpi-matrix")) await DpiMatrix.Run(CheckDesktop);
+                else await Exercise();
                 result = 0;
             }
             catch (Exception e)
