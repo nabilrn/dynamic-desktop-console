@@ -315,7 +315,7 @@ static class Program
                         Slot = i,
                         Home = i,
                         Name = $"Tile {i}",
-                        StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
+                        StartupUrl = $"http://127.0.0.1:8765/?panel={i}&desktop=1",
                     }
                 );
             bool pausedForPlacement = false;

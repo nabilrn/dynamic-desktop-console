@@ -147,7 +147,7 @@ internal static class DpiMatrix
                     };
                     var model = new Panel
                     {
-                        StartupUrl = "http://127.0.0.1:8765/?panel=dpi",
+                        StartupUrl = "http://127.0.0.1:8765/?panel=dpi&desktop=1",
                         Name = "DPI",
                         Viewport = new() { Mode = ViewportMode.Native },
                     };
