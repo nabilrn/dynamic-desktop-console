@@ -139,6 +139,8 @@ internal static class DpiMatrix
                     {
                         Left = 0,
                         Top = 0,
+                        WindowStyle = WindowStyle.None,
+                        ResizeMode = ResizeMode.NoResize,
                         Width = 400,
                         Height = 300,
                         WindowStartupLocation = WindowStartupLocation.Manual,
@@ -186,6 +188,37 @@ internal static class DpiMatrix
                         model.Viewport = new();
                         tile.Apply();
                         await verify(tile, true);
+                        // Use exact physical rectangles from both requested canvases. Physical TV
+                        // size is intentionally outside the scope of this hosted renderer check.
+                        var screen = Displays.Read().Single(d => d.Primary);
+                        foreach (int width in new[] { 1920, 3840 })
+                        foreach (int count in new[] { 2, 3 })
+                        {
+                            var bounds = new GridSize(count, count).Tile(
+                                new Bounds(0, 0, width, width * 9 / 16),
+                                0
+                            );
+                            Displays.Place(window, bounds);
+                            await Task.Delay(200);
+                            var extent = tile.View.PointToScreen(
+                                new Point(tile.View.ActualWidth, tile.View.ActualHeight)
+                            );
+                            var origin = tile.View.PointToScreen(new Point(0, 0));
+                            if (
+                                Math.Abs(extent.X - origin.X - bounds.Width) > 1.01
+                                || Math.Abs(extent.Y - origin.Y - bounds.Height) > 1.01
+                            )
+                                throw new Exception(
+                                    $"Wrong fitted bounds: {extent - origin}, expected {bounds}"
+                                );
+                            await verify(
+                                tile,
+                                extent.X <= screen.Area.Width && extent.Y <= screen.Area.Height
+                            );
+                            Console.WriteLine(
+                                $"PASS {width} wall {count}x{count} physical tile {bounds.Width}x{bounds.Height} at {dpi} DPI"
+                            );
+                        }
                         Console.WriteLine(
                             $"PASS actual Windows {dpi * 100 / 96}% DPI with native DPR {native}"
                         );

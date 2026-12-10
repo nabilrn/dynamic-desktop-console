@@ -164,16 +164,23 @@ static class Program
         var expected = new[] { v.Width, v.Height, v.Width, v.Height, 1, v.Width >= 1200 ? 1 : 0 };
         var deadline = Stopwatch.StartNew();
         string metrics = "";
+        bool matched = false;
         while (deadline.Elapsed.TotalSeconds < 8)
         {
             metrics = await core.ExecuteScriptAsync(
                 "[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio,+matchMedia('(min-width:1200px)').matches]"
             );
-            if (metrics == JsonSerializer.Serialize(expected))
+            var actual = JsonSerializer.Deserialize<double[]>(metrics);
+            matched =
+                actual?.Length == expected.Length
+                && actual
+                    .Select((n, i) => Math.Abs(n - expected[i]) < (i == 4 ? .00001 : .001))
+                    .All(ok => ok);
+            if (matched)
                 break;
             await Task.Delay(100);
         }
-        Check(metrics == JsonSerializer.Serialize(expected), "desktop metrics " + metrics);
+        Check(matched, "desktop metrics " + metrics);
         Check(
             tile.View.ActualWidth <= tile.Surface.ActualWidth + 1
                 && tile.View.ActualHeight <= tile.Surface.ActualHeight + 1,
