@@ -52,7 +52,8 @@ public sealed class Profile
         HashSet<int> homes = [];
         foreach (var p in Panels)
         {
-            if (p?.Viewport == null) throw new InvalidDataException("Missing viewport settings.");
+            if (p?.Viewport == null)
+                throw new InvalidDataException("Missing viewport settings.");
             p.Viewport.Validate();
             if (
                 p is null

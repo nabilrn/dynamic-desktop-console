@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
-using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -140,17 +140,23 @@ internal sealed class BrowserTile : IDisposable
     public Panel Model { get; }
     public DockPanel Surface { get; } = new();
     readonly WebView2 view = new() { AllowExternalDrop = false };
+
     sealed class ViewportCanvas : Canvas
     {
         public event Action? ScaleChanged;
+
         protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
         {
-            base.OnDpiChanged(oldDpi,newDpi);
+            base.OnDpiChanged(oldDpi, newDpi);
             ScaleChanged?.Invoke();
         }
     }
 
-    readonly ViewportCanvas viewportHost = new(){ ClipToBounds=true, Background=Brushes.Black };
+    readonly ViewportCanvas viewportHost = new()
+    {
+        ClipToBounds = true,
+        Background = Brushes.Black,
+    };
     internal WebView2 View => view;
     Task viewportUpdate = Task.CompletedTask;
     bool viewportDirty;
@@ -162,7 +168,8 @@ internal sealed class BrowserTile : IDisposable
     Task UpdateViewport()
     {
         viewportDirty = true;
-        if (viewportUpdate.IsCompleted) viewportUpdate = DrainViewport();
+        if (viewportUpdate.IsCompleted)
+            viewportUpdate = DrainViewport();
         return viewportUpdate;
     }
 
@@ -170,32 +177,66 @@ internal sealed class BrowserTile : IDisposable
     {
         while (viewportDirty && !dead)
         {
-            viewportDirty=false;
-            var spec=Model.Viewport;
-            var dpi=VisualTreeHelper.GetDpi(viewportHost);
-            double factor=spec.Scale(viewportHost.ActualWidth*dpi.DpiScaleX, viewportHost.ActualHeight*dpi.DpiScaleY);
-            bool desktop=spec.Mode==ViewportMode.VirtualDesktop;
-            view.Width=desktop ? spec.Width*factor/dpi.DpiScaleX : viewportHost.ActualWidth;
-            view.Height=desktop ? spec.Height*factor/dpi.DpiScaleY : viewportHost.ActualHeight;
-            Canvas.SetLeft(view,(viewportHost.ActualWidth-view.Width)/2);
-            Canvas.SetTop(view,(viewportHost.ActualHeight-view.Height)/2);
-            if (!metricsReady || Core is not {} core) continue;
-            string? metrics=desktop ? JsonSerializer.Serialize(new {
-                width=spec.Width, height=spec.Height, screenWidth=spec.Width, screenHeight=spec.Height,
-                positionX=0, positionY=0, deviceScaleFactor=1, mobile=false,
-                scale=factor>0 ? factor/dpi.DpiScaleX : 1, dontSetVisibleSize=true
-            }) : null;
-            if(metrics==appliedMetrics) continue;
-            if(metrics==null) await core.CallDevToolsProtocolMethodAsync("Emulation.clearDeviceMetricsOverride","{}");
-            else await core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride",metrics);
-            appliedMetrics=metrics;
+            viewportDirty = false;
+            var spec = Model.Viewport;
+            var dpi = VisualTreeHelper.GetDpi(viewportHost);
+            double factor = spec.Scale(
+                viewportHost.ActualWidth * dpi.DpiScaleX,
+                viewportHost.ActualHeight * dpi.DpiScaleY
+            );
+            bool desktop = spec.Mode == ViewportMode.VirtualDesktop;
+            view.Width = desktop ? spec.Width * factor / dpi.DpiScaleX : viewportHost.ActualWidth;
+            view.Height = desktop
+                ? spec.Height * factor / dpi.DpiScaleY
+                : viewportHost.ActualHeight;
+            Canvas.SetLeft(view, (viewportHost.ActualWidth - view.Width) / 2);
+            Canvas.SetTop(view, (viewportHost.ActualHeight - view.Height) / 2);
+            if (!metricsReady || Core is not { } core)
+                continue;
+            string? metrics = desktop
+                ? JsonSerializer.Serialize(
+                    new
+                    {
+                        width = spec.Width,
+                        height = spec.Height,
+                        screenWidth = spec.Width,
+                        screenHeight = spec.Height,
+                        positionX = 0,
+                        positionY = 0,
+                        deviceScaleFactor = 1,
+                        mobile = false,
+                        scale = factor > 0 ? factor / dpi.DpiScaleX : 1,
+                        dontSetVisibleSize = true,
+                    }
+                )
+                : null;
+            if (metrics == appliedMetrics)
+                continue;
+            if (metrics == null)
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.clearDeviceMetricsOverride",
+                    "{}"
+                );
+            else
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setDeviceMetricsOverride",
+                    metrics
+                );
+            appliedMetrics = metrics;
         }
     }
 
     async void RefreshViewport()
     {
-        try { await UpdateViewport(); }
-        catch(Exception ex) { if(!dead) Set("Navigation Failed", "Viewport configuration: "+ex.GetType().Name); }
+        try
+        {
+            await UpdateViewport();
+        }
+        catch (Exception ex)
+        {
+            if (!dead)
+                Set("Navigation Failed", "Viewport configuration: " + ex.GetType().Name);
+        }
     }
 
     readonly StackPanel chrome = new()
@@ -274,8 +315,8 @@ internal sealed class BrowserTile : IDisposable
         Surface.Children.Add(error);
         viewportHost.Children.Add(view);
         Surface.Children.Add(viewportHost);
-        viewportHost.ScaleChanged+=RefreshViewport;
-        viewportHost.SizeChanged+=(_,_)=>RefreshViewport();
+        viewportHost.ScaleChanged += RefreshViewport;
+        viewportHost.SizeChanged += (_, _) => RefreshViewport();
 
         Apply();
         timer.Tick += Tick;
@@ -426,7 +467,7 @@ internal sealed class BrowserTile : IDisposable
                     }
                 };
                 Apply();
-                metricsReady=true;
+                metricsReady = true;
                 await UpdateViewport();
                 ct.ThrowIfCancellationRequested();
                 Go(Model.StartupUrl);

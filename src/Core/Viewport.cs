@@ -1,7 +1,16 @@
 namespace Ddc;
 
-public enum ViewportMode { VirtualDesktop, Native }
-public enum ViewportFit { Contain, ShrinkOnly }
+public enum ViewportMode
+{
+    VirtualDesktop,
+    Native,
+}
+
+public enum ViewportFit
+{
+    Contain,
+    ShrinkOnly,
+}
 
 public sealed record DesktopViewport
 {
@@ -12,8 +21,15 @@ public sealed record DesktopViewport
 
     public void Validate()
     {
-        if (!Enum.IsDefined(Mode) || !Enum.IsDefined(Fit) || Width is < 320 or > 8192 || Height is < 200 or > 8192)
-            throw new InvalidDataException("Use a desktop width of 320–8192 and height of 200–8192.");
+        if (
+            !Enum.IsDefined(Mode)
+            || !Enum.IsDefined(Fit)
+            || Width is < 320 or > 8192
+            || Height is < 200 or > 8192
+        )
+            throw new InvalidDataException(
+                "Use a desktop width of 320–8192 and height of 200–8192."
+            );
     }
 
     // Input is the available client area in physical pixels. Fit never changes the desktop mode.

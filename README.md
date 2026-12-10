@@ -11,7 +11,7 @@ Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** fro
 Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64) and Microsoft Edge WebView2 Evergreen Runtime. Install prerequisites through your organization's approved channels. Download the artifact from a successful **Windows build and verification** run, extract the outer Actions archive, and compare the inner ZIP's SHA-256 with the adjacent checksum using `Get-FileHash -Algorithm SHA256`. Extract the inner ZIP to a writable folder, then launch `DynamicDesktopConsole.exe`. This development package is unsigned.
 
 1. Press Win+P and choose **Extend**. Open the controller and choose **Identify displays** to confirm the target. Explicit primary-display testing is available for a single monitor.
-2. Choose the target and grid. Enter the diagonal if the display omits or misreports its size. **Use suggested grid** applies the recommendation. The tile dimensions are physical pixels. DPI, website layout and zoom determine the CSS viewport.
+2. Choose the target and grid. Enter the diagonal if the display omits or misreports its size. **Use suggested grid** applies the recommendation. The tile dimensions are physical pixels. Virtual Desktop fits a 1920×1080 desktop into each tile by default.
 3. Select a tile, enter its name and HTTP(S) startup URL, and choose **Apply assignment**. Repeat for other tiles. Select **Save profile**, then **Start / Resume wall**. Sign in directly in the browser. Only use approved sites and accounts.
 4. Use **Toggle segment fullscreen** to show or hide the selected tile's navigation controls. **Focus on display** enlarges that tile. **Restore grid** restores its neighbors. **Exit website fullscreen** exits a webpage's own fullscreen mode.
 5. Use **Stop wall** to return the display to the desktop. Save profile changes before closing. Last-used saved layouts reopen on launch. Automatic start and reconnect require a saved preference and a uniquely matched external display.
@@ -24,6 +24,12 @@ Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64)
 | Ctrl+R or F5 | Reload selected panel |
 | Ctrl+L | Edit transient navigation address in controller |
 | Ctrl+0 | Reset selected zoom to 100% |
+
+## Browser rendering modes
+
+Select a tile, choose **Virtual Desktop** or **Native Viewport**, then **Apply assignment**. In Virtual Desktop choose a resolution or type a custom width and height, e.g. `1600x1000`. **Fit entire desktop** centers the complete image and scales it up or down. **Shrink only** caps magnification at one physical pixel per desktop pixel at 100% browser zoom. Both preserve aspect ratio. Unused space stays black. Zoom remains a separate browser setting. Save the profile to keep your choices. Existing profiles without rendering settings open with the Full HD Virtual Desktop default.
+
+Native Viewport follows the physical tile and the monitor's DPI. It is useful for sites whose responsive layouts are preferred on a smaller tile. Switching rendering modes, changing resolution or focusing a panel preserves its live document.
 
 ## Operator notes
 

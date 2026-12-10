@@ -30,8 +30,10 @@ static class Program
         {
             try
             {
-                if(args.Contains("--dpi-matrix")) await DpiMatrix.Run(CheckDesktop);
-                else await Exercise();
+                if (args.Contains("--dpi-matrix"))
+                    await DpiMatrix.Run(CheckDesktop);
+                else
+                    await Exercise();
                 result = 0;
             }
             catch (Exception e)
@@ -133,40 +135,58 @@ static class Program
         throw new TimeoutException("Sign-in popup did not ask for operator approval.");
     }
 
-    [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
-    [DllImport("user32")] static extern void mouse_event(uint flags,int x,int y,uint data,nuint extra);
+    [DllImport("user32")]
+    static extern bool SetCursorPos(int x, int y);
 
-    static async Task CheckDesktop(BrowserTile tile, bool pointer=true)
+    [DllImport("user32")]
+    static extern void mouse_event(uint flags, int x, int y, uint data, nuint extra);
+
+    static async Task CheckDesktop(BrowserTile tile, bool pointer = true)
     {
-        var core=tile.Core!;
-        var v=tile.Model.Viewport;
-        var expected=new[]{v.Width,v.Height,v.Width,v.Height,1, v.Width>=1200 ? 1:0};
-        var deadline=Stopwatch.StartNew();
-        string metrics="";
-        while(deadline.Elapsed.TotalSeconds<8)
+        var core = tile.Core!;
+        var v = tile.Model.Viewport;
+        var expected = new[] { v.Width, v.Height, v.Width, v.Height, 1, v.Width >= 1200 ? 1 : 0 };
+        var deadline = Stopwatch.StartNew();
+        string metrics = "";
+        while (deadline.Elapsed.TotalSeconds < 8)
         {
-            metrics=await core.ExecuteScriptAsync("[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio,+matchMedia('(min-width:1200px)').matches]");
-            if(metrics==JsonSerializer.Serialize(expected)) break;
+            metrics = await core.ExecuteScriptAsync(
+                "[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio,+matchMedia('(min-width:1200px)').matches]"
+            );
+            if (metrics == JsonSerializer.Serialize(expected))
+                break;
             await Task.Delay(100);
         }
-        Check(metrics==JsonSerializer.Serialize(expected),"desktop metrics "+metrics);
-        Check(tile.View.ActualWidth<=tile.Surface.ActualWidth+1 && tile.View.ActualHeight<=tile.Surface.ActualHeight+1,
-             "fitted browser stays within physical tile");
-        if(!pointer)return;
+        Check(metrics == JsonSerializer.Serialize(expected), "desktop metrics " + metrics);
+        Check(
+            tile.View.ActualWidth <= tile.Surface.ActualWidth + 1
+                && tile.View.ActualHeight <= tile.Surface.ActualHeight + 1,
+            "fitted browser stays within physical tile"
+        );
+        if (!pointer)
+            return;
         Window.GetWindow(tile.Surface)!.Activate();
         tile.View.Focus();
         await core.ExecuteScriptAsync("window.hit=null");
-        var start=tile.View.PointToScreen(new Point(0,0));
-        var end=tile.View.PointToScreen(new Point(tile.View.ActualWidth,tile.View.ActualHeight));
-        int px=(int)Math.Round(start.X+0.875*(end.X-start.X));
-        int py=(int)Math.Round(start.Y+0.875*(end.Y-start.Y));
-        SetCursorPos(px,py); mouse_event(2,0,0,0,0); mouse_event(4,0,0,0,0);
+        var start = tile.View.PointToScreen(new Point(0, 0));
+        var end = tile.View.PointToScreen(new Point(tile.View.ActualWidth, tile.View.ActualHeight));
+        int px = (int)Math.Round(start.X + 0.875 * (end.X - start.X));
+        int py = (int)Math.Round(start.Y + 0.875 * (end.Y - start.Y));
+        SetCursorPos(px, py);
+        mouse_event(2, 0, 0, 0, 0);
+        mouse_event(4, 0, 0, 0, 0);
         await Task.Delay(250);
-        string hit=await core.ExecuteScriptAsync("window.hit");
+        string hit = await core.ExecuteScriptAsync("window.hit");
         Console.WriteLine($"Pointer at {px},{py} inside {start}..{end}: {hit}");
-        var coords=JsonSerializer.Deserialize<double[]>(hit);
-        Check(coords?.Length==2 && Math.Abs(coords[0]-(px-start.X)*v.Width/(end.X-start.X))<1.5*v.Width/(end.X-start.X) &&
-            Math.Abs(coords[1]-(py-start.Y)*v.Height/(end.Y-start.Y))<1.5*v.Height/(end.Y-start.Y),"native pointer reaches logical corner");
+        var coords = JsonSerializer.Deserialize<double[]>(hit);
+        Check(
+            coords?.Length == 2
+                && Math.Abs(coords[0] - (px - start.X) * v.Width / (end.X - start.X))
+                    < 1.5 * v.Width / (end.X - start.X)
+                && Math.Abs(coords[1] - (py - start.Y) * v.Height / (end.Y - start.Y))
+                    < 1.5 * v.Height / (end.Y - start.Y),
+            "native pointer reaches logical corner"
+        );
     }
 
     static async Task Exercise()
@@ -187,7 +207,7 @@ static class Program
                     Home = i,
                     Slot = i,
                     Name = $"Fixture {i}",
-                    Viewport=new(){ Mode=ViewportMode.Native },
+                    Viewport = new() { Mode = ViewportMode.Native },
                     StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
                     Zoom =
                         i == 0 ? .75
@@ -291,6 +311,48 @@ static class Program
                 var first = wall.At(0)!;
                 string instance = await first.Core!.ExecuteScriptAsync("window.instance");
                 await CheckDesktop(first);
+                await first.Core.ExecuteScriptAsync("corner.dataset.action='full'");
+                await CheckDesktop(first);
+                await Until(() => first.WebsiteFullscreen);
+                await CheckDesktop(first, false);
+                Check(
+                    !wall.At(1)!.WebsiteFullscreen && wall.FocusSlot == null,
+                    "virtual HTML fullscreen stays scoped"
+                );
+                await first.ExitWebsite();
+                await Until(() => !first.WebsiteFullscreen);
+                await first.Core.ExecuteScriptAsync("corner.dataset.action=''");
+                var neighbor = wall.At(1)!;
+                neighbor.Model.Viewport = new() { Width = 1600, Height = 1000 };
+                neighbor.Apply();
+                await CheckDesktop(neighbor);
+                await CheckDesktop(first, false);
+                neighbor.Model.Viewport = new() { Mode = ViewportMode.Native };
+                neighbor.Apply();
+                for (
+                    int i = 0;
+                    i < 50 && await neighbor.Core!.ExecuteScriptAsync("innerWidth") == "1600";
+                    i++
+                )
+                    await Task.Delay(100);
+                Check(
+                    double.Parse(await neighbor.Core!.ExecuteScriptAsync("innerWidth")) < 1000,
+                    "native mode clears metrics"
+                );
+                neighbor.Model.Viewport = new() { Width = 1280, Height = 720 };
+                neighbor.Apply();
+                await CheckDesktop(neighbor, false);
+                first.Model.Zoom = 1.25;
+                first.Apply();
+                await Task.Delay(250);
+                var zoomed = await first.Core.ExecuteScriptAsync(
+                    "[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio]"
+                );
+                Console.WriteLine("Virtual 125% browser zoom: " + zoomed);
+                await CheckDesktop(neighbor, false);
+                first.Model.Zoom = 1;
+                first.Apply();
+                await CheckDesktop(first, false);
                 var original = first.Surface.Width;
                 var before = first.Model.Clean;
                 wall.FocusPanel(0);
