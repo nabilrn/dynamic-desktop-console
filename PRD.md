@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Product | Dynamic Desktop Console (DDC) |
-| Version | 0.1.0 |
+| Version | 0.1.1 |
 | Status | Draft — implementation baseline |
 | Date | 2026-12-08 |
 | Platform | Windows desktop |

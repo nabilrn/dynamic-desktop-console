@@ -141,6 +141,22 @@ static class Program
     [DllImport("user32")]
     static extern void mouse_event(uint flags, int x, int y, uint data, nuint extra);
 
+    [DllImport("user32")]
+    static extern void keybd_event(byte key, byte scan, uint flags, nuint extra);
+
+    static void PointAt(BrowserTile tile, double x, double y, bool click)
+    {
+        var pixel = tile.View.PointToScreen(
+            new Point(tile.View.ActualWidth * x, tile.View.ActualHeight * y)
+        );
+        SetCursorPos((int)Math.Round(pixel.X), (int)Math.Round(pixel.Y));
+        if (click)
+        {
+            mouse_event(2, 0, 0, 0, 0);
+            mouse_event(4, 0, 0, 0, 0);
+        }
+    }
+
     static async Task CheckDesktop(BrowserTile tile, bool pointer = true)
     {
         var core = tile.Core!;
@@ -321,6 +337,37 @@ static class Program
                 );
                 await first.ExitWebsite();
                 await Until(() => !first.WebsiteFullscreen);
+                await first.Core.ExecuteScriptAsync("corner.dataset.action=''");
+                PointAt(first, .63, .86, true);
+                keybd_event(0x41, 0, 0, 0);
+                keybd_event(0x41, 0, 2, 0);
+                await Task.Delay(150);
+                Check(
+                    await first.Core.ExecuteScriptAsync("typing.value.toLowerCase()") == "\"a\"",
+                    "native keyboard input in virtual desktop"
+                );
+                PointAt(first, .63, .50, false);
+                mouse_event(0x800, 0, 0, unchecked((uint)-120), 0);
+                await Task.Delay(350);
+                Check(
+                    await first.Core.ExecuteScriptAsync("scrollpane.scrollTop>0") == "true",
+                    "native wheel scroll in virtual desktop"
+                );
+                await first.Core.ExecuteScriptAsync("corner.dataset.action='popup'");
+                var consent = Task.Run(ApproveFixtureDialog);
+                PointAt(first, .875, .875, true);
+                await consent;
+                await Until(() =>
+                    owner.OwnedWindows.Cast<Window>().Any(w => w.Title.EndsWith("127.0.0.1"))
+                );
+                var signin = owner.OwnedWindows.Cast<Window>().Single();
+                Check(
+                    await ((WebView2)signin.Content).CoreWebView2.ExecuteScriptAsync(
+                        "localStorage.getItem('ddc-fixture')"
+                    ) == "\"test marker\"",
+                    "virtual panel opens shared sign-in popup"
+                );
+                signin.Close();
                 await first.Core.ExecuteScriptAsync("corner.dataset.action=''");
                 var neighbor = wall.At(1)!;
                 neighbor.Model.Viewport = new() { Width = 1600, Height = 1000 };
