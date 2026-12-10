@@ -184,6 +184,8 @@ internal sealed class BrowserTile : IDisposable
                 viewportHost.ActualWidth * dpi.DpiScaleX,
                 viewportHost.ActualHeight * dpi.DpiScaleY
             );
+            // Chromium accepts compositor magnification up to 10; keep margins and input in sync.
+            factor = Math.Min(factor, 10 * dpi.DpiScaleX);
             bool desktop = spec.Mode == ViewportMode.VirtualDesktop;
             view.Width = desktop ? spec.Width * factor / dpi.DpiScaleX : viewportHost.ActualWidth;
             view.Height = desktop

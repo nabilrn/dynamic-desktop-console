@@ -402,7 +402,10 @@ static class Program
                 var zoomed = await first.Core.ExecuteScriptAsync(
                     "[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio]"
                 );
-                Console.WriteLine("Virtual 125% browser zoom: " + zoomed);
+                Check(
+                    zoomed == "[1536,864,1920,1080,1.25]",
+                    "125% browser zoom retains the Full HD screen: " + zoomed
+                );
                 await CheckDesktop(neighbor, false);
                 first.Model.Zoom = 1;
                 first.Apply();

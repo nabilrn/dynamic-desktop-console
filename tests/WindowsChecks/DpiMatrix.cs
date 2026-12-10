@@ -88,13 +88,14 @@ internal static class DpiMatrix
         var best = original;
         static int Area(byte[] m) => BitConverter.ToInt32(m, 172) * BitConverter.ToInt32(m, 176);
         for (int i = 0; Mode(i) is { Length: > 0 } mode; i++)
-            if (
-                Area(mode) > Area(best)
-                && BitConverter.ToInt32(mode, 172) <= 4096
-                && BitConverter.ToInt32(mode, 168) == 32
-            )
+            if (Area(mode) > Area(best) && BitConverter.ToInt32(mode, 168) == 32)
                 best = mode;
-        bool resolutionChanged = best != original && ChangeDisplaySettings(best, 0) == 0;
+        int changeResult = best == original ? 0 : ChangeDisplaySettings(best, 0);
+        bool resolutionChanged = best != original && changeResult == 0;
+        var active = Mode(-1);
+        Console.WriteLine(
+            $"DPI lab maximum mode {BitConverter.ToInt32(best, 172)}x{BitConverter.ToInt32(best, 176)}, active {BitConverter.ToInt32(active, 172)}x{BitConverter.ToInt32(active, 176)}, mode status {changeResult}"
+        );
         try
         {
             await Task.Delay(600);
@@ -129,9 +130,12 @@ internal static class DpiMatrix
                 for (int i = 0; i < steps.Length; i++)
                 {
                     setting.Relative = indices[i] + range.Min;
-                    if (setting.Relative > range.Max || Set(ref setting) != 0)
+                    int status = Set(ref setting);
+                    if (status != 0)
                     {
-                        Console.WriteLine($"DPI LAB LIMIT: {steps[i]} DPI unavailable");
+                        Console.WriteLine(
+                            $"DPI LAB LIMIT: {steps[i]} DPI unavailable (status {status}, steps {range.Min}..{range.Max})"
+                        );
                         continue;
                     }
                     await Task.Delay(700);
@@ -169,6 +173,11 @@ internal static class DpiMatrix
                         Console.WriteLine(
                             $"Requested DPI {steps[i]}, actual HWND DPI {dpi}, WPF {VisualTreeHelper.GetDpi(window).DpiScaleX}"
                         );
+                        if (dpi != steps[i] && setting.Relative > range.Max)
+                        {
+                            Console.WriteLine($"DPI LAB LIMIT: OS clamped {steps[i]} DPI to {dpi}");
+                            continue;
+                        }
                         if (dpi != steps[i])
                             throw new Exception("HWND DPI does not match requested scale.");
                         await tile.Start();

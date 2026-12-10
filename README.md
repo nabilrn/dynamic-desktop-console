@@ -27,7 +27,7 @@ Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64)
 
 ## Browser rendering modes
 
-Select a tile, choose **Virtual Desktop** or **Native Viewport**, then **Apply assignment**. In Virtual Desktop choose a resolution or type a custom width and height, e.g. `1600x1000`. **Fit entire desktop** centers the complete image and scales it up or down. **Shrink only** caps magnification at one physical pixel per desktop pixel at 100% browser zoom. Both preserve aspect ratio. Unused space stays black. Zoom remains a separate browser setting. Save the profile to keep your choices. Existing profiles without rendering settings open with the Full HD Virtual Desktop default.
+Select a tile, choose **Virtual Desktop** or **Native Viewport**, then **Apply assignment**. In Virtual Desktop choose a resolution or type a custom width and height, e.g. `1600x1000`. **Fit entire desktop** centers the complete image and scales it up or down. **Shrink only** caps magnification at one physical pixel per desktop pixel at 100% browser zoom. Both preserve aspect ratio. Extremely small custom desktops on large walls are centered at Chromium’s maximum 10× compositor magnification. Unused space stays black. Zoom remains a separate browser setting. At 125% browser zoom, a 1920×1080 desktop exposes a 1536×864 CSS viewport and the same 1920×1080 screen. Save the profile to keep your choices. Existing profiles without rendering settings open with the Full HD Virtual Desktop default.
 
 Native Viewport follows the physical tile and the monitor's DPI. It is useful for sites whose responsive layouts are preferred on a smaller tile. Switching rendering modes, changing resolution or focusing a panel preserves its live document.
 

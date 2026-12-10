@@ -2,6 +2,8 @@
 
 ## Implemented
 
+- [x] Independent logical desktops, native responsive mode, per-panel resolution and fit settings, and installer version 0.1.1.
+
 - [x] Seven grid presets, nine independently configured WebView2 surfaces, deterministic physical tiles, manual diagonal and EDID-based recommendation.
 - [x] Explicit extended target, private controller, display identification, target identity checks, native move guard, lock pause, manual and opt-in resume.
 - [x] Separate website fullscreen, segment fullscreen and display focus. Controller navigation, keyboard accelerators, zoom, clear assignment and authentication indicators.
