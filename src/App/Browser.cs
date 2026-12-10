@@ -140,7 +140,17 @@ internal sealed class BrowserTile : IDisposable
     public Panel Model { get; }
     public DockPanel Surface { get; } = new();
     readonly WebView2 view = new() { AllowExternalDrop = false };
-    readonly Grid viewportHost = new(){ ClipToBounds=true, Background=Brushes.Black };
+    sealed class ViewportCanvas : Canvas
+    {
+        public event Action? ScaleChanged;
+        protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+        {
+            base.OnDpiChanged(oldDpi,newDpi);
+            ScaleChanged?.Invoke();
+        }
+    }
+
+    readonly ViewportCanvas viewportHost = new(){ ClipToBounds=true, Background=Brushes.Black };
     internal WebView2 View => view;
     Task viewportUpdate = Task.CompletedTask;
     bool viewportDirty;
@@ -165,8 +175,10 @@ internal sealed class BrowserTile : IDisposable
             var dpi=VisualTreeHelper.GetDpi(viewportHost);
             double factor=spec.Scale(viewportHost.ActualWidth*dpi.DpiScaleX, viewportHost.ActualHeight*dpi.DpiScaleY);
             bool desktop=spec.Mode==ViewportMode.VirtualDesktop;
-            view.Width=desktop ? spec.Width*factor/dpi.DpiScaleX : double.NaN;
-            view.Height=desktop ? spec.Height*factor/dpi.DpiScaleY : double.NaN;
+            view.Width=desktop ? spec.Width*factor/dpi.DpiScaleX : viewportHost.ActualWidth;
+            view.Height=desktop ? spec.Height*factor/dpi.DpiScaleY : viewportHost.ActualHeight;
+            Canvas.SetLeft(view,(viewportHost.ActualWidth-view.Width)/2);
+            Canvas.SetTop(view,(viewportHost.ActualHeight-view.Height)/2);
             if (!metricsReady || Core is not {} core) continue;
             string? metrics=desktop ? JsonSerializer.Serialize(new {
                 width=spec.Width, height=spec.Height, screenWidth=spec.Width, screenHeight=spec.Height,
@@ -262,6 +274,7 @@ internal sealed class BrowserTile : IDisposable
         Surface.Children.Add(error);
         viewportHost.Children.Add(view);
         Surface.Children.Add(viewportHost);
+        viewportHost.ScaleChanged+=RefreshViewport;
         viewportHost.SizeChanged+=(_,_)=>RefreshViewport();
 
         Apply();

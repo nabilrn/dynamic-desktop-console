@@ -150,6 +150,8 @@ static class Program
             await Task.Delay(100);
         }
         Check(metrics==JsonSerializer.Serialize(expected),"desktop metrics "+metrics);
+        Check(tile.View.ActualWidth<=tile.Surface.ActualWidth+1 && tile.View.ActualHeight<=tile.Surface.ActualHeight+1,
+             "fitted browser stays within physical tile");
         if(!pointer)return;
         Window.GetWindow(tile.Surface)!.Activate();
         tile.View.Focus();
@@ -162,9 +164,9 @@ static class Program
         await Task.Delay(250);
         string hit=await core.ExecuteScriptAsync("window.hit");
         Console.WriteLine($"Pointer at {px},{py} inside {start}..{end}: {hit}");
-        var coords=JsonSerializer.Deserialize<int[]>(hit);
-        Check(coords?.Length==2 && Math.Abs(coords[0]-(px-start.X)*v.Width/(end.X-start.X))<6 &&
-            Math.Abs(coords[1]-(py-start.Y)*v.Height/(end.Y-start.Y))<6,"native pointer reaches logical corner");
+        var coords=JsonSerializer.Deserialize<double[]>(hit);
+        Check(coords?.Length==2 && Math.Abs(coords[0]-(px-start.X)*v.Width/(end.X-start.X))<1.5*v.Width/(end.X-start.X) &&
+            Math.Abs(coords[1]-(py-start.Y)*v.Height/(end.Y-start.Y))<1.5*v.Height/(end.Y-start.Y),"native pointer reaches logical corner");
     }
 
     static async Task Exercise()
