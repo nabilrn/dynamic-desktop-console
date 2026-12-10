@@ -1,0 +1,215 @@
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Windows;
+using Ddc;
+using Microsoft.Web.WebView2.Core;
+
+namespace WindowsChecks;
+
+internal static class ConnectivityCheck
+{
+    static async Task Wait(Func<bool> test, string name)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            if (test())
+                return;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException(name);
+    }
+
+    public static async Task Run()
+    {
+        using var fixture = new PrivateFixture();
+        var baseUrl = fixture.Base;
+        var redirect = baseUrl + "/redirect?token=fixture-query";
+        var root = Directory.CreateTempSubdirectory("ddc-comparison-").FullName;
+        var shared = Path.Combine(root, "shared");
+        foreach (
+            var (label, folder) in new[]
+            {
+                ("separate", Path.Combine(root, "probe")),
+                ("shared", shared),
+            }
+        )
+        {
+            var probe = new ProbeWindow(false, folder);
+            probe.Show();
+            try
+            {
+                await Wait(() => probe.Browser.CoreWebView2 != null, "standalone runtime startup");
+                var core = probe.Browser.CoreWebView2!;
+                var completion = new TaskCompletionSource<(bool Success, int Status)>();
+                // The test observes completion externally. The stock window installs no navigation policy.
+                core.NavigationCompleted += (_, e) =>
+                    completion.TrySetResult((e.IsSuccess, e.HttpStatusCode));
+                core.Navigate(redirect);
+                var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                if (
+                    !result.Success
+                    || result.Status != 200
+                    || await core.ExecuteScriptAsync("document.title") != "\"Private fixture\""
+                )
+                    throw new Exception("Standalone HTTP private fixture failed: " + result);
+                Console.WriteLine(
+                    $"PASS stock WebView2 {label} profile, private HTTP custom port, redirect -> HTTP 200"
+                );
+            }
+            finally
+            {
+                probe.Close();
+            }
+        }
+        foreach (var mode in new[] { ViewportMode.Native, ViewportMode.VirtualDesktop })
+        {
+            var owner = new Window { Width = 720, Height = 480 };
+            var session = new BrowserSession(owner, shared);
+            var model = new Ddc.Panel
+            {
+                StartupUrl = baseUrl + "/ok",
+                Viewport = new() { Mode = mode },
+            };
+            using var tile = new BrowserTile(model, session, () => { }, () => { }, (_, _) => { });
+            owner.Content = tile.Surface;
+            owner.Show();
+            try
+            {
+                await tile.Start();
+                await Wait(() => tile.State == "Loaded", "private HTTP startup " + mode);
+                using var trace = new NetworkTrace();
+                tile.Trace = trace;
+                await trace.Attach(tile.Core!, mode.ToString());
+                tile.Go(redirect);
+                await Wait(
+                    () =>
+                        trace.Text.Contains("redirect 302")
+                        && trace.Text.Contains("complete success=True HTTP=200"),
+                    "private HTTP redirect"
+                );
+                if (
+                    trace.Text.Contains("fixture-query")
+                    || trace.Text.Contains("secret-path")
+                    || trace.Text.Contains(fixture.Address.ToString())
+                )
+                    throw new Exception("Address not redacted");
+                if (await tile.Core!.ExecuteScriptAsync("document.title") != "\"Private fixture\"")
+                    throw new Exception("Unexpected document");
+                tile.Go(baseUrl + "/slow");
+                await Wait(() => tile.State == "Loading", "slow navigation");
+                tile.Stop();
+                await Wait(() => tile.State == "Stopped", "operator cancellation " + tile.State);
+                tile.Go(baseUrl + "/slow");
+                await Wait(() => tile.State == "Loading", "second slow navigation");
+                tile.Go(baseUrl + "/ok");
+                await Wait(() => tile.State == "Loaded", "superseding navigation");
+                await Task.Delay(400);
+                if (tile.State != "Loaded")
+                    throw new Exception("Old completion obscured newest document");
+                tile.Go(baseUrl + "/empty");
+                await Task.Delay(900);
+                Console.WriteLine($"HTTP 204 observation: mode={mode} state={tile.State}");
+                Console.WriteLine(trace.Text);
+                Console.WriteLine(
+                    $"PASS DDC {mode} shared profile, private HTTP custom port, redirect, operator stop and supersession"
+                );
+            }
+            finally
+            {
+                owner.Close();
+            }
+        }
+    }
+
+    sealed class PrivateFixture : IDisposable
+    {
+        public readonly IPAddress Address;
+        readonly TcpListener listener;
+        readonly CancellationTokenSource stop = new();
+        public string Base => $"http://{Address}:{((IPEndPoint)listener.LocalEndpoint).Port}";
+
+        public PrivateFixture()
+        {
+            Address = NetworkInterface
+                .GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == OperationalStatus.Up)
+                .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+                .Select(u => u.Address)
+                .First(a =>
+                    a.AddressFamily == AddressFamily.InterNetwork && IsPrivate(a.GetAddressBytes())
+                );
+            listener = new TcpListener(Address, 0);
+            listener.Start();
+            _ = Accept(stop.Token);
+        }
+
+        static bool IsPrivate(byte[] b) =>
+            b[0] == 10 || b[0] == 172 && b[1] is >= 16 and <= 31 || b[0] == 192 && b[1] == 168;
+
+        async Task Accept(CancellationToken ct)
+        {
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var client = await listener.AcceptTcpClientAsync(ct);
+                    _ = Serve(client, ct);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (SocketException) when (ct.IsCancellationRequested) { }
+        }
+
+        async Task Serve(TcpClient client, CancellationToken ct)
+        {
+            using (client)
+            {
+                if (
+                    ((IPEndPoint)client.Client.RemoteEndPoint!).Address != Address
+                    && !((IPEndPoint)client.Client.RemoteEndPoint!).Address.Equals(Address)
+                )
+                    return;
+                try
+                {
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII);
+                    var request = await reader.ReadLineAsync(ct) ?? "";
+                    while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+                    var path = request.Split(' ').ElementAtOrDefault(1) ?? "";
+                    if (path == "/slow")
+                        await Task.Delay(12000, ct);
+                    string body = "<title>Private fixture</title>";
+                    string status = "200 OK",
+                        extra = "";
+                    if (path.StartsWith("/redirect?"))
+                    {
+                        status = "302 Found";
+                        extra = "Location: /secret-path?code=fixture-query\r\n";
+                        body = "";
+                    }
+                    if (path == "/empty")
+                    {
+                        status = "204 No Content";
+                        body = "";
+                    }
+                    var bytes = Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {status}\r\n{extra}Content-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    await stream.WriteAsync(bytes, ct);
+                }
+                catch (Exception ex)
+                    when (ex is IOException or OperationCanceledException or SocketException) { }
+            }
+        }
+
+        public void Dispose()
+        {
+            stop.Cancel();
+            listener.Stop();
+            stop.Dispose();
+        }
+    }
+}

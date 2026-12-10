@@ -164,10 +164,10 @@
           />
         </WrapPanel>
         <WrapPanel>
-          <Button Content="Export diagnostics" Click="ExportClick" /><Button
-            Content="Clear shared browser data"
-            Click="ClearDataClick"
-          />
+          <Button Content="Connection diagnostics" Click="ConnectionClick" /><Button
+            Content="Export diagnostics"
+            Click="ExportClick"
+          /><Button Content="Clear shared browser data" Click="ClearDataClick" />
         </WrapPanel>
       </StackPanel>
     </ScrollViewer>

@@ -17,6 +17,13 @@ public partial class ConsoleApp : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Contains("--webview-probe"))
+        {
+            base.OnStartup(e);
+            MainWindow = new ProbeWindow(e.Args.Contains("--shared-profile"));
+            MainWindow.Show();
+            return;
+        }
         string key = @"Local\DynamicDesktopConsole-" + WindowsIdentity.GetCurrent().User!.Value;
         activate = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-activate");
         instance = new Mutex(true, key, out bool first);

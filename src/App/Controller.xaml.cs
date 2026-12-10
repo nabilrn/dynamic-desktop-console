@@ -748,6 +748,18 @@ public partial class Controller : Window
             }
         });
 
+    void ConnectionClick(object s, RoutedEventArgs e) =>
+        Guard(() =>
+        {
+            var tile = Tile;
+            var address = string.IsNullOrWhiteSpace(Address.Text)
+                ? Model?.StartupUrl
+                : Address.Text;
+            new TraceWindow(this, tile, tile?.Core, $"DDC {tile?.Model.Viewport.Mode}", () =>
+                address
+            ).ShowDialog();
+        });
+
     void ExportClick(object s, RoutedEventArgs e) =>
         Guard(() =>
         {

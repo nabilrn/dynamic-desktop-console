@@ -41,7 +41,7 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Dynamic Desktop Console.lnk" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "DisplayName" "Dynamic Desktop Console"
-  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.1.1"
+  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.1.2"
   WriteRegStr HKCU "${AppKey}" "DisplayIcon" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd

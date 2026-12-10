@@ -30,7 +30,9 @@ static class Program
         {
             try
             {
-                if (args.Contains("--dpi-matrix"))
+                if (args.Contains("--connectivity"))
+                    await ConnectivityCheck.Run();
+                else if (args.Contains("--dpi-matrix"))
                     await DpiMatrix.Run(CheckDesktop);
                 else
                     await Exercise();

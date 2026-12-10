@@ -41,7 +41,7 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
         environment = null;
     }
 
-    public void Secure(CoreWebView2 core, bool allowPopup)
+    public void Secure(CoreWebView2 core, bool allowPopup, Func<NetworkTrace?>? capture = null)
     {
         var s = core.Settings;
         s.AreHostObjectsAllowed = false;
@@ -52,19 +52,45 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
         s.IsZoomControlEnabled = false;
         s.IsPasswordAutosaveEnabled = false;
         s.IsGeneralAutofillEnabled = false;
-        core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+        core.PermissionRequested += (_, e) =>
+        {
+            // App decisions are scoped to this request. Writing a denial into the shared
+            // identity would also affect future sessions and stock WebView2 comparisons.
+            e.SavesInProfile = false;
+            e.State = CoreWebView2PermissionState.Deny;
+            if (capture?.Invoke() is { } trace)
+                trace.Add(
+                    $"permission kind={e.PermissionKind} decision={e.State} persist=false origin={trace.Address(e.Uri)}"
+                );
+        };
         core.DownloadStarting += (_, e) =>
         {
+            if (capture?.Invoke() is { } trace)
+                trace.Add("host blocked download " + trace.Address(e.DownloadOperation.Uri));
             e.Cancel = true;
             e.Handled = true;
         };
-        core.LaunchingExternalUriScheme += (_, e) => e.Cancel = true;
+        core.LaunchingExternalUriScheme += (_, e) =>
+        {
+            capture?.Invoke()?.Add("host blocked external protocol");
+            e.Cancel = true;
+        };
         core.ServerCertificateErrorDetected += (_, e) =>
+        {
+            capture?.Invoke()?.Add($"certificate failure={e.ErrorStatus} decision=cancel");
             e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+        };
         core.NavigationStarting += (_, e) =>
         {
             if (!Urls.Web(e.Uri))
+            {
+                capture
+                    ?.Invoke()
+                    ?.Add(
+                        $"navigation {e.NavigationId} host canceled: URI scheme or user information policy"
+                    );
                 e.Cancel = true;
+            }
         };
         core.NewWindowRequested += (_, e) =>
         {
@@ -267,6 +293,8 @@ internal sealed class BrowserTile : IDisposable
         knownGet;
     DateTime retryAfter;
     ulong currentNavigation;
+    ulong? stoppedNavigation;
+    public NetworkTrace? Trace { get; set; }
     bool dead;
     public bool Auth { get; private set; }
     public bool WebsiteFullscreen { get; private set; }
@@ -337,7 +365,7 @@ internal sealed class BrowserTile : IDisposable
                 await view.EnsureCoreWebView2Async(env);
                 ct.ThrowIfCancellationRequested();
                 var core = view.CoreWebView2;
-                session.Secure(core, true);
+                session.Secure(core, true, () => Trace);
                 core.SourceChanged += (_, _) =>
                 {
                     CurrentAddress = core.Source;
@@ -351,8 +379,19 @@ internal sealed class BrowserTile : IDisposable
                 };
                 core.NavigationStarting += (_, e) =>
                 {
-                    if (dead || e.Cancel)
+                    Trace?.Add(
+                        $"navigation {e.NavigationId} {(e.IsRedirected ? "redirect" : "start")} {Trace.Address(e.Uri)} canceled={e.Cancel}"
+                    );
+                    if (dead || e.Cancel || (e.IsRedirected && currentNavigation != e.NavigationId))
                         return;
+                    if (!e.IsRedirected && currentNavigation != e.NavigationId)
+                    {
+                        if (State == "Loading" && currentNavigation != 0)
+                            Trace?.Add(
+                                $"navigation {currentNavigation} superseded by {e.NavigationId}"
+                            );
+                        stoppedNavigation = null;
+                    }
                     currentNavigation = e.NavigationId;
                     retryAfter = DateTime.MinValue;
                     scheduledGet = null;
@@ -399,8 +438,22 @@ internal sealed class BrowserTile : IDisposable
                 };
                 core.NavigationCompleted += (_, e) =>
                 {
+                    Trace?.Add(
+                        $"navigation {e.NavigationId} complete success={e.IsSuccess} HTTP={e.HttpStatusCode} webError={e.WebErrorStatus} stale={currentNavigation != e.NavigationId}"
+                    );
                     if (dead || currentNavigation != e.NavigationId)
                         return;
+                    if (
+                        stoppedNavigation == e.NavigationId
+                        && !e.IsSuccess
+                        && e.WebErrorStatus
+                            is CoreWebView2WebErrorStatus.OperationCanceled
+                                or CoreWebView2WebErrorStatus.ConnectionAborted
+                    )
+                    {
+                        Set("Stopped");
+                        return;
+                    }
                     Apply();
                     if (e.IsSuccess && e.HttpStatusCode < 400)
                     {
@@ -566,6 +619,11 @@ internal sealed class BrowserTile : IDisposable
     {
         scheduledGet = null;
         knownGet = null;
+        if (State == "Loading")
+        {
+            stoppedNavigation = currentNavigation;
+            Trace?.Add($"navigation {currentNavigation} operator requested Stop");
+        }
         Core?.Stop();
     }
 
@@ -581,6 +639,9 @@ internal sealed class BrowserTile : IDisposable
     {
         if (dead)
             return;
+        Trace?.Add("panel disposed; capture ended");
+        Trace?.Dispose();
+        Trace = null;
         dead = true;
         timer.Stop();
         life.Cancel();
