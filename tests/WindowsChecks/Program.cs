@@ -132,6 +132,40 @@ static class Program
         throw new TimeoutException("Sign-in popup did not ask for operator approval.");
     }
 
+    [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32")] static extern void mouse_event(uint flags,int x,int y,uint data,nuint extra);
+
+    static async Task CheckDesktop(BrowserTile tile, bool pointer=true)
+    {
+        var core=tile.Core!;
+        var v=tile.Model.Viewport;
+        var expected=new[]{v.Width,v.Height,v.Width,v.Height,1, v.Width>=1200 ? 1:0};
+        var deadline=Stopwatch.StartNew();
+        string metrics="";
+        while(deadline.Elapsed.TotalSeconds<8)
+        {
+            metrics=await core.ExecuteScriptAsync("[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio,+matchMedia('(min-width:1200px)').matches]");
+            if(metrics==JsonSerializer.Serialize(expected)) break;
+            await Task.Delay(100);
+        }
+        Check(metrics==JsonSerializer.Serialize(expected),"desktop metrics "+metrics);
+        if(!pointer)return;
+        Window.GetWindow(tile.Surface)!.Activate();
+        tile.View.Focus();
+        await core.ExecuteScriptAsync("window.hit=null");
+        var start=tile.View.PointToScreen(new Point(0,0));
+        var end=tile.View.PointToScreen(new Point(tile.View.ActualWidth,tile.View.ActualHeight));
+        int px=(int)Math.Round(start.X+0.875*(end.X-start.X));
+        int py=(int)Math.Round(start.Y+0.875*(end.Y-start.Y));
+        SetCursorPos(px,py); mouse_event(2,0,0,0,0); mouse_event(4,0,0,0,0);
+        await Task.Delay(250);
+        string hit=await core.ExecuteScriptAsync("window.hit");
+        Console.WriteLine($"Pointer at {px},{py} inside {start}..{end}: {hit}");
+        var coords=JsonSerializer.Deserialize<int[]>(hit);
+        Check(coords?.Length==2 && Math.Abs(coords[0]-(px-start.X)*v.Width/(end.X-start.X))<6 &&
+            Math.Abs(coords[1]-(py-start.Y)*v.Height/(end.Y-start.Y))<6,"native pointer reaches logical corner");
+    }
+
     static async Task Exercise()
     {
         var owner = new Window { Width = 800, Height = 600 };
@@ -150,6 +184,7 @@ static class Program
                     Home = i,
                     Slot = i,
                     Name = $"Fixture {i}",
+                    Viewport=new(){ Mode=ViewportMode.Native },
                     StartupUrl = $"http://127.0.0.1:8765/?panel={i}",
                     Zoom =
                         i == 0 ? .75
@@ -170,10 +205,10 @@ static class Program
             var b = tiles[1];
             var width = b.Surface.ActualWidth;
             var stamp = await b.Core!.ExecuteScriptAsync("window.instance");
-            var bView = (Microsoft.Web.WebView2.Wpf.WebView2)b.Surface.Children[^1];
+            var bView = b.View;
             Check(Math.Abs(bView.ZoomFactor - 1.25) < .001, "independent zoom");
             owner.Activate();
-            ((WebView2)a.Surface.Children[^1]).Focus();
+            a.View.Focus();
             await a.Core!.CallDevToolsProtocolMethodAsync("Page.bringToFront", "{}");
             await ClickFixture(a.Core, "full");
             Console.WriteLine(
@@ -252,6 +287,7 @@ static class Program
                 await Until(() => Enumerable.Range(0, 9).All(i => wall.At(i)?.State == "Loaded"));
                 var first = wall.At(0)!;
                 string instance = await first.Core!.ExecuteScriptAsync("window.instance");
+                await CheckDesktop(first);
                 var original = first.Surface.Width;
                 var before = first.Model.Clean;
                 wall.FocusPanel(0);
@@ -260,6 +296,7 @@ static class Program
                         && wall.At(1)!.Surface.Visibility == Visibility.Collapsed,
                     "display focus resizes existing view"
                 );
+                await CheckDesktop(first);
                 wall.FocusPanel(null);
                 Check(
                     first.Surface.Width == original && first.Model.Clean == before,
@@ -271,6 +308,7 @@ static class Program
                     wall.At(8) == null && profile.Panels[8].Slot == null,
                     "deactivate out-of-grid view"
                 );
+                await CheckDesktop(first);
                 profile.Resize(new(3, 3));
                 wall.Sync();
                 await Until(() => wall.At(8)?.State == "Loaded");

@@ -349,6 +349,10 @@ public partial class Controller : Window
         PanelName.Text = Model?.Name ?? "";
         Startup.Text = Model?.StartupUrl ?? "";
         Zoom.Text = ((Model?.Zoom ?? 1) * 100).ToString("0.#");
+        var viewport=Model?.Viewport??new();
+        RenderingMode.SelectedIndex=(int)viewport.Mode;
+        Resolution.Text=$"{viewport.Width}x{viewport.Height}";
+        Fit.SelectedIndex=(int)viewport.Fit;
         Interval.Text = (Model?.RefreshSeconds ?? 0).ToString();
         Address.Text = Tile?.CurrentAddress ?? Model?.StartupUrl ?? "";
         Status();
@@ -394,12 +398,18 @@ public partial class Controller : Window
                 || interval is > 0 and < 60
             )
                 throw new FormatException("Use 0 for manual reload or 60 seconds or longer.");
+            var dimensions=Resolution.Text.ToLowerInvariant().Replace('×','x').Split('x');
+            if(dimensions.Length!=2 || !int.TryParse(dimensions[0],out var width) || !int.TryParse(dimensions[1],out var height))
+                throw new FormatException("Enter a logical desktop resolution such as 1920x1080.");
+            var viewport=new DesktopViewport {Mode=(ViewportMode)RenderingMode.SelectedIndex, Width=width, Height=height, Fit=(ViewportFit)Fit.SelectedIndex};
+            viewport.Validate();
             var p = Model ?? new Panel { Home = slot, Slot = slot };
             bool navigate = Model != null && p.StartupUrl != Startup.Text.Trim();
             p.Name = PanelName.Text.Trim();
             if (p.Name == "")
                 p.Name = $"Panel {slot + 1}";
             p.StartupUrl = Startup.Text.Trim();
+            p.Viewport=viewport;
             p.Zoom = z / 100;
             p.RefreshSeconds = interval;
             if (Model == null)
