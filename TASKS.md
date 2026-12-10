@@ -15,6 +15,8 @@
 
 ## Release gates still requiring evidence
 
+- [ ] Verify operator-approved name-mismatch TLS navigation to an authorized private IPv4 fixture with independently verified SHA-256 certificate fingerprint; verify decline, changed certificate, restart and existing TLS rejection. Confirm the real internal endpoint and record only redacted evidence.
+
 - [ ] Run the live 200% DPI matrix on a disposable Windows desktop that actually reports 192 HWND DPI. Hosted geometry coverage includes 200%; live input on the current hosted display passed at 100%, 125% and 150%.
 
 - [ ] AC-01–03, 10–12, 18–19 on physical extended displays. Observe both outputs during real disconnect, reconnect, Duplicate/Extend, sleep/lock/unlock and resolution changes. Include negative-origin portrait and mixed DPI.

@@ -2,6 +2,10 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
+## 0.1.3 Certificate compatibility patch
+
+Added explicit session-only certificate approval for an operator-navigated RFC1918 HTTPS IP with a certificate name mismatch. Default is No; the prompt displays the SHA-256 certificate fingerprint and requires independent administrator verification and permission. Expired, revoked, invalid and other certificate errors retain strict cancellation. No global certificate-ignore flags, private production URLs or persistent trust changes. The runtime caches approval by host and certificate for the session, including other ports/shared panels. Eligibility regression checks are included. Actual approved private-IP TLS navigation and the operator's endpoint require Windows validation; do not mark them verified until observed.
+
 ## 0.1.2 HTTP connectivity checkpoint
 
 Source checkpoint `91a6407977c3d8f292f7ac3b4f3221b980b04a45` passed [Windows build and verification](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939) on 2026-12-10. The [installer artifact](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939/artifacts/16357559872) and [portable package](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939/artifacts/16357759359) are available. These are unsigned development builds; no production release is approved.

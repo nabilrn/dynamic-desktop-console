@@ -31,6 +31,10 @@ Select a tile, choose **Virtual Desktop** or **Native Viewport**, then **Apply a
 
 Native Viewport follows the physical tile and the monitor's DPI. It is useful for sites whose responsive layouts are preferred on a smaller tile. Switching rendering modes, changing resolution or focusing a panel preserves its live document.
 
+## Certificate name mismatch
+
+For a private IPv4 HTTPS address explicitly opened by the operator, DDC may offer a session-only certificate exception if the hostname does not match the server certificate. The default is No. Compare the displayed SHA-256 fingerprint with a trusted administrator-provided fingerprint and proceed only if authorized. The approval applies to the host and certificate for the current shared browser session, including other ports; it is not saved in profiles. Other certificate errors remain blocked. Prefer the DNS hostname on the certificate or a correctly issued IP SAN certificate. No global TLS validation bypass.
+
 ## Operator notes
 
 **Loaded** records successful top-level navigation. A dashboard can still display stale data or a sign-in screen. Mark authentication required during sign-in. Periodic refresh defaults to off. Automatic retries use a bounded budget for transient transport and eligible HTTP failures on known operator-initiated GET navigations. HTTP 429 and 503 responses can extend the delay through Retry-After. Automatic refresh only revisits a known GET and pauses while the view has keyboard focus or is marked for authentication. Use manual reload for other pages.

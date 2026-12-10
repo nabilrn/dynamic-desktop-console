@@ -24,6 +24,18 @@ internal static class ConnectivityCheck
 
     public static async Task Run()
     {
+        var mismatch = CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect;
+        const string internalUrl = "https://192.168.1.10:8443/";
+        if (!BrowserSession.CanOfferCertificateException(internalUrl, internalUrl, mismatch)
+            || BrowserSession.CanOfferCertificateException(internalUrl, "https://192.168.1.11:8443/", mismatch)
+            || BrowserSession.CanOfferCertificateException(internalUrl, "https://192.168.1.10:443/", mismatch)
+            || BrowserSession.CanOfferCertificateException(null, internalUrl, mismatch)
+            || BrowserSession.CanOfferCertificateException("https://example.com/", "https://example.com/", mismatch)
+            || BrowserSession.CanOfferCertificateException("https://127.0.0.1/", "https://127.0.0.1/", mismatch)
+            || BrowserSession.CanOfferCertificateException(internalUrl, internalUrl, CoreWebView2WebErrorStatus.CertificateExpired)
+            || BrowserSession.CanOfferCertificateException(internalUrl, internalUrl, CoreWebView2WebErrorStatus.CertificateIsInvalid))
+            throw new Exception("Certificate exception scope regression");
+        Console.WriteLine("PASS certificate exception eligibility; other hosts, ports, public sites and other TLS errors denied");
         using var fixture = new PrivateFixture();
         var baseUrl = fixture.Base;
         var redirect = baseUrl + "/redirect?token=fixture-query";

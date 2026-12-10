@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -41,7 +44,26 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
         environment = null;
     }
 
-    public void Secure(CoreWebView2 core, bool allowPopup, Func<NetworkTrace?>? capture = null)
+    // Only an explicitly navigated RFC1918 HTTPS host with a name mismatch is eligible.
+    // WebView2 caches approvals by host + certificate, not by port, for the browser session.
+    internal static bool CanOfferCertificateException(string? target, string request, CoreWebView2WebErrorStatus error)
+    {
+        if (error != CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect
+            || !Uri.TryCreate(target, UriKind.Absolute, out var t)
+            || !Uri.TryCreate(request, UriKind.Absolute, out var r)
+            || t.Scheme != "https" || r.Scheme != "https"
+            || t.UserInfo.Length != 0 || r.UserInfo.Length != 0
+            || t.Host != r.Host || t.Port != r.Port
+            || !IPAddress.TryParse(t.Host, out var ip))
+            return false;
+        var bytes = ip.GetAddressBytes();
+        return bytes.Length == 4 && (bytes[0] == 10
+            || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+            || (bytes[0] == 192 && bytes[1] == 168));
+    }
+
+    public void Secure(CoreWebView2 core, bool allowPopup, Func<NetworkTrace?>? capture = null,
+        Func<string?>? explicitTarget = null, Action? certificateApproved = null)
     {
         var s = core.Settings;
         s.AreHostObjectsAllowed = false;
@@ -77,8 +99,57 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
         };
         core.ServerCertificateErrorDetected += (_, e) =>
         {
-            capture?.Invoke()?.Add($"certificate failure={e.ErrorStatus} decision=cancel");
             e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+            var target = explicitTarget?.Invoke();
+            if (!owner.IsVisible || !CanOfferCertificateException(target, e.RequestUri, e.ErrorStatus))
+            {
+                capture?.Invoke()?.Add($"certificate failure={e.ErrorStatus} decision=cancel");
+                return;
+            }
+            string request = e.RequestUri;
+            string authority = new Uri(request).GetLeftPart(UriPartial.Authority);
+            string fingerprint;
+            try
+            {
+                using var cert = X509Certificate2.CreateFromPem(e.ServerCertificate.ToPemEncoding());
+                if (DateTime.Now < cert.NotBefore || DateTime.Now > cert.NotAfter)
+                    return;
+                fingerprint = cert.GetCertHashString(HashAlgorithmName.SHA256);
+            }
+            catch (Exception ex)
+            {
+                capture?.Invoke()?.Add("certificate inspection failed: " + ex.GetType().Name);
+                return;
+            }
+            var deferral = e.GetDeferral();
+            int requestGeneration = generation;
+            owner.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    if (requestGeneration != generation || !owner.IsVisible || explicitTarget?.Invoke() != target)
+                        return;
+                    var answer = MessageBox.Show(owner,
+                        $"The TLS certificate does not match {authority}.\\n\\nSHA-256 fingerprint:\\n{fingerprint}\\n\\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).\\n\\nTrust this certificate for this session?",
+                        "Certificate name mismatch", MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning, MessageBoxResult.No);
+                    if (answer == MessageBoxResult.Yes && requestGeneration == generation
+                        && owner.IsVisible && explicitTarget?.Invoke() == target)
+                    {
+                        e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+                        certificateApproved?.Invoke();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    capture?.Invoke()?.Add("certificate decision failed: " + ex.GetType().Name);
+                }
+                finally
+                {
+                    capture?.Invoke()?.Add($"certificate failure={e.ErrorStatus} decision={e.Action}");
+                    deferral.Complete();
+                }
+            }));
         };
         core.NavigationStarting += (_, e) =>
         {
@@ -291,6 +362,7 @@ internal sealed class BrowserTile : IDisposable
     string? scheduledGet,
         requestedGet,
         knownGet;
+    string? explicitCertificateTarget;
     DateTime retryAfter;
     ulong currentNavigation;
     ulong? stoppedNavigation;
@@ -365,7 +437,16 @@ internal sealed class BrowserTile : IDisposable
                 await view.EnsureCoreWebView2Async(env);
                 ct.ThrowIfCancellationRequested();
                 var core = view.CoreWebView2;
-                session.Secure(core, true, () => Trace);
+                session.Secure(core, true, () => Trace,
+                    () => dead ? null : explicitCertificateTarget,
+                    () =>
+                    {
+                        if (!dead)
+                        {
+                            view.Visibility = Visibility.Visible;
+                            error.Visibility = Visibility.Collapsed;
+                        }
+                    });
                 core.SourceChanged += (_, _) =>
                 {
                     CurrentAddress = core.Source;
@@ -386,6 +467,9 @@ internal sealed class BrowserTile : IDisposable
                         return;
                     if (!e.IsRedirected && currentNavigation != e.NavigationId)
                     {
+                        explicitCertificateTarget = requestedGet != null
+                            && Uri.TryCreate(requestedGet, UriKind.Absolute, out var requested)
+                            && requested.AbsoluteUri == e.Uri ? e.Uri : null;
                         if (State == "Loading" && currentNavigation != 0)
                             Trace?.Add(
                                 $"navigation {currentNavigation} superseded by {e.NavigationId}"
@@ -457,6 +541,7 @@ internal sealed class BrowserTile : IDisposable
                     Apply();
                     if (e.IsSuccess && e.HttpStatusCode < 400)
                     {
+                        explicitCertificateTarget = null;
                         LastSuccess = DateTime.UtcNow;
                         retries.Reset();
                         Set("Loaded");
@@ -619,6 +704,7 @@ internal sealed class BrowserTile : IDisposable
     {
         scheduledGet = null;
         knownGet = null;
+        explicitCertificateTarget = null;
         if (State == "Loading")
         {
             stoppedNavigation = currentNavigation;
