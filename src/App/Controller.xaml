@@ -81,14 +81,20 @@
             Name="PanelName"
             Width="180"
           />
-          <Label Target="{Binding ElementName=Zoom}" Content="_Zoom %" /><TextBox
-            Name="Zoom"
-            Width="55"
-          />
+
           <Label Target="{Binding ElementName=Interval}" Content="Re_load interval (s)" /><TextBox
             Name="Interval"
             Width="60"
           />
+        </WrapPanel>
+        <WrapPanel VerticalAlignment="Center">
+          <Label Target="{Binding ElementName=Zoom}" Content="_Zoom %" />
+          <Button Name="ZoomOut" Content="−" AutomationProperties.Name="Zoom out" ToolTip="Zoom out 10 percentage points" Click="ZoomOutClick" MinWidth="38" />
+          <TextBox Name="Zoom" Width="55" VerticalContentAlignment="Center" KeyDown="ZoomKeyDown" />
+          <Button Name="ZoomIn" Content="+" AutomationProperties.Name="Zoom in" ToolTip="Zoom in 10 percentage points" Click="ZoomInClick" MinWidth="38" />
+          <Button Name="ApplyZoom" Content="Apply zoom" Click="ApplyZoomClick" />
+          <Button Name="ResetZoom" Content="Reset zoom" Click="ZoomClick" />
+          <TextBlock Text="Selected panel only · live · 50–200%" Margin="8,0" VerticalAlignment="Center" />
         </WrapPanel>
         <WrapPanel>
           <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering" />
@@ -119,7 +125,7 @@
           /><Button Content="Toggle segment fullscreen" Click="CleanClick" /><Button
             Content="Focus on display"
             Click="FocusClick"
-          /><Button Content="Reset zoom" Click="ZoomClick" />
+          />
         </WrapPanel>
         <DockPanel>
           <Label Target="{Binding ElementName=Address}" Content="_Navigate to" /><Button

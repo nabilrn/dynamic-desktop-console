@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.4 — live panel zoom controls
+
+- Add selected-panel minus/plus controls, direct percentage apply (including Enter), reset and per-panel zoom readouts in the controller preview.
+- Changes apply to the existing WebView without navigation or changes to the other panels; Save profile retains zoom.
+- Add packaged-controller regression checks for live zoom, reset and persistence.
+
+## 0.1.3 — certificate compatibility
+
+- Offer an explicit verified session certificate exception for eligible private IPv4 certificate name mismatches.
+
+## 0.1.2 — connection diagnostics
+
+- Add private HTTP regression checks, WebView2 baseline comparison and redacted connection diagnostics.
+
 ## 0.1.1 — independent desktop viewports
 
 - Default each panel to a 1920×1080 logical desktop. Save custom or preset desktop sizes, aspect-preserving fit, and Native Viewport mode per panel.

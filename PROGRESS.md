@@ -2,6 +2,10 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
+## 0.1.4 Live panel zoom
+
+Added direct selected-panel zoom controls in the controller, ±10 percentage points, manual 50–200%, Enter/apply and reset. Grid preview shows each assigned panel's percentage. Reuses the existing BrowserTile.Apply path without navigation or changes to layout geometry. Save profile persists changes. Packaged-controller regression added; verify CI on this revision and physical TV before claiming field validation.
+
 ## 0.1.3 Certificate compatibility patch
 
 Added explicit session-only certificate approval for an operator-navigated RFC1918 HTTPS IP with a certificate name mismatch. Default is No; the prompt displays the SHA-256 certificate fingerprint and requires independent administrator verification and permission. Expired, revoked, invalid and other certificate errors retain strict cancellation. No global certificate-ignore flags, private production URLs or persistent trust changes. The runtime caches approval by host and certificate for the session, including other ports/shared panels. Eligibility regression checks are included. Actual approved private-IP TLS navigation and the operator's endpoint require Windows validation; do not mark them verified until observed.

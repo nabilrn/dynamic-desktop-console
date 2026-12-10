@@ -367,6 +367,8 @@ public partial class Controller : Window
             var btn = (Button)Preview.Children[i];
             btn.Content =
                 $"{i + 1}  {p?.Name ?? "Empty"}\n{(t?.Auth == true ? "Authentication required" : t?.State ?? (p == null ? "" : "Ready"))}";
+            if (p != null)
+                btn.Content += $" · {p.Zoom * 100:0.#}%";
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
         }
         PanelStatus.ToolTip = Tile?.CurrentAddress;
@@ -502,15 +504,52 @@ public partial class Controller : Window
         }
     }
 
-    void ZoomClick(object s, RoutedEventArgs e)
+    void SetPanelZoom(double percent)
     {
-        if (Model != null)
+        if (!double.IsFinite(percent) || percent is < 50 or > 200)
+            throw new FormatException("Zoom must be between 50 and 200 percent.");
+        if (Model is not { } model)
         {
-            Model.Zoom = 1;
-            Tile?.Apply();
-            Zoom.Text = "100";
+            Zoom.Text = percent.ToString("0.#");
+            Say("Zoom will be used when you apply this new panel assignment.");
+            return;
         }
+        model.Zoom = percent / 100;
+        Tile?.Apply();
+        Zoom.Text = percent.ToString("0.#");
+        Status();
+        Say($"Panel {slot + 1} zoom: {percent:0.#}%. Save profile to keep changes.");
     }
+
+    void StepZoom(double delta)
+    {
+        var current = Model?.Zoom * 100
+            ?? (double.TryParse(Zoom.Text, out var value) && double.IsFinite(value)
+                ? value : 100);
+        SetPanelZoom(Math.Clamp(Math.Round(current + delta, 1), 50, 200));
+    }
+
+    void ZoomOutClick(object s, RoutedEventArgs e) => Guard(() => StepZoom(-10));
+
+    void ZoomInClick(object s, RoutedEventArgs e) => Guard(() => StepZoom(10));
+
+    void ApplyZoomClick(object s, RoutedEventArgs e) =>
+        Guard(() =>
+        {
+            if (!double.TryParse(Zoom.Text, out var percent))
+                throw new FormatException("Enter a zoom percentage between 50 and 200.");
+            SetPanelZoom(percent);
+        });
+
+    void ZoomKeyDown(object s, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+            return;
+        e.Handled = true;
+        ApplyZoomClick(s, e);
+    }
+
+    void ZoomClick(object s, RoutedEventArgs e) => Guard(() => SetPanelZoom(100));
 
     void Shortcut(object s, KeyEventArgs e)
     {

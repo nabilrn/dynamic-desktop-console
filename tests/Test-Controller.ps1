@@ -55,6 +55,24 @@ try {
     (Find-Control $id 'TestPrimary').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Click 'Start / Resume wall'
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Loaded*' } 'first live panel in packaged application' | Out-Null
+    function Assert-Zoom([string]$Expected) {
+        Wait-For { (Find-Control $id 'Zoom').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $Expected } "zoom $Expected" | Out-Null
+        if ((Find-Control $id 'PanelStatus').Current.Name -notlike '*Loaded*') { throw 'Live zoom changed navigation state' }
+    }
+    Click 'Zoom in'
+    Assert-Zoom '85'
+    Click 'Zoom out'
+    Assert-Zoom '75'
+    Edit 'Zoom' '125'
+    Click 'Apply zoom'
+    Assert-Zoom '125'
+    Click 'Reset zoom'
+    Assert-Zoom '100'
+    Click 'Save profile'
+    Wait-For { (Find-Control $id 'Notice').Current.Name -like 'Saved CI acceptance fixture*' } 'saved live zoom' | Out-Null
+    $saved = Get-ChildItem $profileDir -Filter '*.json' | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } | Where-Object name -eq 'CI acceptance fixture' | Select-Object -First 1
+    if ($saved.panels[0].zoom -ne 1) { throw 'Live zoom was not persisted' }
+    Write-Output 'PASS selected panel live zoom in/out, direct entry, reset and persistence'
     Click 'Focus on display'
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Display focus*' } 'focused presentation' | Out-Null
     Click 'Restore grid'

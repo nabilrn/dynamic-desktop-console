@@ -4,7 +4,7 @@ Dynamic Desktop Console presents up to nine independent web dashboards on one ex
 
 ## Windows installer
 
-Download the [0.1.1 Windows x64 installer](https://raw.githubusercontent.com/nabilrn/dynamic-desktop-console/b9bd898c2f2199b4fee839c55e63ab1c9bacfc62/downloads/DynamicDesktopConsole-Setup-x64.exe). Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** from Start. The unsigned development installer installs for the current user and supports removal through Installed apps. It requires the x64 .NET 10 Desktop Runtime and Microsoft Edge WebView2 Evergreen Runtime.
+Download the installer from the latest successful [Windows build and verification run](https://github.com/nabilrn/dynamic-desktop-console/actions/workflows/windows.yml?query=branch%3Adevelop%2Fdesktop-mvp). Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** from Start. The unsigned development installer installs for the current user and supports removal through Installed apps. It requires the x64 .NET 10 Desktop Runtime and Microsoft Edge WebView2 Evergreen Runtime.
 
 ## Install and run
 
@@ -28,6 +28,8 @@ Use a supported Windows 11 x64 system with the .NET 10 **Desktop Runtime** (x64)
 ## Browser rendering modes
 
 Select a tile, choose **Virtual Desktop** or **Native Viewport**, then **Apply assignment**. In Virtual Desktop choose a resolution or type a custom width and height, e.g. `1600x1000`. **Fit entire desktop** centers the complete image and scales it up or down. **Shrink only** caps magnification at one physical pixel per desktop pixel at 100% browser zoom. Both preserve aspect ratio. Extremely small custom desktops on large walls are centered at Chromium’s maximum 10× compositor magnification. Unused space stays black. Zoom remains a separate browser setting. At 125% browser zoom, a 1920×1080 desktop exposes a 1536×864 CSS viewport and the same 1920×1080 screen. Save the profile to keep your choices. Existing profiles without rendering settings open with the Full HD Virtual Desktop default.
+
+Select a panel in the controller preview and use **− / +** to decrease or increase its browser zoom by 10 percentage points, or type a value and press Enter / **Apply zoom**. **Reset zoom** returns it to 100%. Changes apply live to the selected panel without intentional navigation; other panels retain their own zoom. The preview displays each assigned panel's percentage. Use **Save profile** to retain the setting across restarts. Zoom range: 50–200%.
 
 Native Viewport follows the physical tile and the monitor's DPI. It is useful for sites whose responsive layouts are preferred on a smaller tile. Switching rendering modes, changing resolution or focusing a panel preserves its live document.
 
