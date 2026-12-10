@@ -90,6 +90,22 @@
             Width="60"
           />
         </WrapPanel>
+        <WrapPanel>
+          <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering" />
+          <ComboBox Name="RenderingMode">
+            <ComboBoxItem>Virtual Desktop</ComboBoxItem><ComboBoxItem>Native Viewport</ComboBoxItem>
+          </ComboBox>
+          <Label Target="{Binding ElementName=Resolution}" Content="Logical resolution" />
+          <ComboBox Name="Resolution" IsEditable="True" Width="135">
+            <ComboBoxItem>1280x720</ComboBoxItem><ComboBoxItem>
+              1920x1080
+            </ComboBoxItem><ComboBoxItem>2560x1440</ComboBoxItem>
+          </ComboBox>
+          <Label Target="{Binding ElementName=Fit}" Content="Fit" />
+          <ComboBox Name="Fit">
+            <ComboBoxItem>Fit entire desktop</ComboBoxItem><ComboBoxItem>Shrink only</ComboBoxItem>
+          </ComboBox>
+        </WrapPanel>
         <DockPanel>
           <Label
             Target="{Binding ElementName=Startup}"

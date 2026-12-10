@@ -58,6 +58,23 @@ foreach (
 )
     Check(!Urls.Startup(bad), "rejected URL");
 Check(Urls.Startup("https://example.com/chart?range=24h"), "ordinary URL");
+var desktop = new DesktopViewport();
+foreach (var dpi in new[] { 1.0, 1.25, 1.5, 2.0 })
+foreach (var screen in new[] { new Bounds(0, 0, 3840, 2160), new Bounds(-1920, 0, 1920, 1080) })
+foreach (var grid in new[] { new GridSize(2, 2), new GridSize(3, 3) })
+{
+    var tile = grid.Tile(screen, 0);
+    double fit = desktop.Scale(tile.Width, tile.Height);
+    double dipWidth = desktop.Width * fit / dpi,
+        dipHeight = desktop.Height * fit / dpi;
+    Check(
+        Math.Abs(dipWidth * dpi - tile.Width) < 1.01
+            && Math.Abs(dipHeight * dpi - tile.Height) < 1.01,
+        "desktop fits 4K/FHD at host DPI"
+    );
+}
+Check(desktop.Scale(960, 540) == .5 && desktop.Scale(1920, 1080) == 1, "default Full HD scale");
+Check((desktop with { Fit = ViewportFit.ShrinkOnly }).Scale(3840, 2160) == 1, "shrink-only cap");
 var budget = new RetryBudget();
 foreach (var sec in new[] { 5, 15, 30, 60, 120 })
 {
@@ -80,12 +97,28 @@ try
             Zoom = .75,
         }
     );
+    p.Panels[0].Viewport = new()
+    {
+        Width = 1536,
+        Height = 960,
+        Fit = ViewportFit.ShrinkOnly,
+    };
     p.Resize(new(3, 3));
     p.Validate();
     p.Resize(new(2, 2));
     Check(p.Panels.Single().Slot == null, "dormant assignment");
     store.Save(p);
     p = store.Load(p.Id);
+    Check(
+        p.Panels[0].Viewport
+            == new DesktopViewport
+            {
+                Width = 1536,
+                Height = 960,
+                Fit = ViewportFit.ShrinkOnly,
+            },
+        "custom viewport roundtrip"
+    );
     p.Resize(new(3, 3));
     Check(p.Panels.Single().Slot == 8, "restore slot");
     store.Save(p);

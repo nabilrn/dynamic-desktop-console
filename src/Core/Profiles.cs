@@ -10,6 +10,7 @@ public sealed class Panel
     public string Name { get; set; } = "";
     public string StartupUrl { get; set; } = "";
     public double Zoom { get; set; } = 1;
+    public DesktopViewport Viewport { get; set; } = new();
     public bool Clean { get; set; } = true;
     public int RefreshSeconds { get; set; }
 }
@@ -50,6 +51,10 @@ public sealed class Profile
         HashSet<Guid> ids = [];
         HashSet<int> homes = [];
         foreach (var p in Panels)
+        {
+            if (p?.Viewport == null)
+                throw new InvalidDataException("Missing viewport settings.");
+            p.Viewport.Validate();
             if (
                 p is null
                 || p.Id == Guid.Empty
@@ -66,6 +71,7 @@ public sealed class Profile
                 throw new InvalidDataException(
                     "Invalid panel assignment, startup URL, zoom or refresh interval."
                 );
+        }
     }
 }
 

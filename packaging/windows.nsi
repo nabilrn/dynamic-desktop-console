@@ -1,6 +1,12 @@
 Unicode true
 Name "Dynamic Desktop Console"
-OutFile "../artifacts/DynamicDesktopConsole-Setup-x64.exe"
+!ifndef PayloadDir
+  !define PayloadDir "../artifacts/app"
+!endif
+!ifndef SetupPath
+  !define SetupPath "../artifacts/DynamicDesktopConsole-Setup-x64.exe"
+!endif
+OutFile "${SetupPath}"
 InstallDir "$LOCALAPPDATA\Programs\Dynamic Desktop Console"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -20,22 +26,22 @@ FunctionEnd
 Section "Install"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
-  File "../artifacts/app/DynamicDesktopConsole.exe"
-  File "../artifacts/app/DynamicDesktopConsole.dll"
-  File "../artifacts/app/DynamicDesktopConsole.deps.json"
-  File "../artifacts/app/DynamicDesktopConsole.runtimeconfig.json"
-  File "../artifacts/app/Core.dll"
-  File "../artifacts/app/Microsoft.Web.WebView2.Core.dll"
-  File "../artifacts/app/Microsoft.Web.WebView2.Wpf.dll"
-  File "../artifacts/app/Microsoft.Web.WebView2.WinForms.dll"
-  File "../artifacts/app/WebView2Loader.dll"
+  File "${PayloadDir}\DynamicDesktopConsole.exe"
+  File "${PayloadDir}\DynamicDesktopConsole.dll"
+  File "${PayloadDir}\DynamicDesktopConsole.deps.json"
+  File "${PayloadDir}\DynamicDesktopConsole.runtimeconfig.json"
+  File "${PayloadDir}\Core.dll"
+  File "${PayloadDir}\Microsoft.Web.WebView2.Core.dll"
+  File "${PayloadDir}\Microsoft.Web.WebView2.Wpf.dll"
+  File "${PayloadDir}\Microsoft.Web.WebView2.WinForms.dll"
+  File "${PayloadDir}\WebView2Loader.dll"
   SetOutPath "$INSTDIR\runtimes\win-x64\native"
-  File "../artifacts/app/runtimes/win-x64/native/WebView2Loader.dll"
+  File "${PayloadDir}\runtimes\win-x64\native\WebView2Loader.dll"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Dynamic Desktop Console.lnk" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "DisplayName" "Dynamic Desktop Console"
-  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.1.1"
   WriteRegStr HKCU "${AppKey}" "DisplayIcon" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
