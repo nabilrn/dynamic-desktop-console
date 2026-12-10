@@ -2,6 +2,18 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
+## 0.1.2 HTTP connectivity checkpoint
+
+Source checkpoint `91a6407977c3d8f292f7ac3b4f3221b980b04a45` passed [Windows build and verification](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939) on 2026-12-10. The [installer artifact](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939/artifacts/16357559872) and [portable package](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48456362939/artifacts/16357759359) are available. These are unsigned development builds; no production release is approved.
+
+Verified from the Windows job log: stock WebView2 with separate and shared-profile test directories loaded a private IPv4 HTTP endpoint on a custom port through a 302 redirect to HTTP 200. Both Native and Virtual Desktop DDC tiles passed the same fixture, explicit Stop and superseding-navigation checks. Nine-browser, fullscreen, zoom, input, recovery and DPI regressions also passed. The fixture is local to the hosted runner, not an enterprise endpoint.
+
+The operator reports that an internal HTTP IP endpoint loads in Firefox on the same workstation but DDC reports ConnectionAborted. Root cause remains unverified. The 0.1.2 connection diagnostics captures redacted top-level CDP network events and navigation outcomes, permission decisions, runtime version, and an estimated Windows proxy route. It also launches standalone WebView2 comparison windows with separate and shared DDC profiles. Start with a real workstation trace; do not assume the reported failure is fixed by hosted tests.
+
+Known separate observation: the controlled HTTP 204 fixture results in Chromium ERR_ABORTED and WebView2 ConnectionAborted with reported completion HTTP=0 in both rendering modes, although CDP observes HTTP 204. It is a no-document response, not proof of a transport failure. Do not indiscriminately retry all aborted navigations or disable security settings.
+
+Next: install the verified 0.1.2 artifact using approved software deployment, select the failed panel, open Connection diagnostics, wait for the observer-ready message and choose Navigate once. Compare the same URL with the separate-profile baseline, shared-profile baseline, Native Viewport and Edge. Keep traces redacted and out of the public repository if they reveal private information. Use actual evidence to choose the next targeted fix. Preserve TLS validation, network policy and the independent viewport implementation.
+
 ## 0.1.1 Virtual Desktop checkpoint
 
 The updated PRD makes Virtual Desktop the default. Source checkpoint `262be49` implements independent logical browser screens, aspect-preserving fit, Native Viewport, and persisted panel controls. The directly downloadable unsigned installer is on the dedicated development build branch at `b9bd898`. SHA-256 is `b490a9e0ef9459f5a34af36e4fe61250dbac02bce586b6d9434946950a25c91c`. [Installer](https://raw.githubusercontent.com/nabilrn/dynamic-desktop-console/b9bd898c2f2199b4fee839c55e63ab1c9bacfc62/downloads/DynamicDesktopConsole-Setup-x64.exe) · [Installer verification](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48451032106)
