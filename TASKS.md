@@ -15,6 +15,8 @@
 
 ## Release gates still requiring evidence
 
+- [ ] Run the live 200% DPI matrix on a disposable Windows desktop that actually reports 192 HWND DPI. Hosted geometry coverage includes 200%; live input on the current hosted display passed at 100%, 125% and 150%.
+
 - [ ] AC-01–03, 10–12, 18–19 on physical extended displays. Observe both outputs during real disconnect, reconnect, Duplicate/Extend, sleep/lock/unlock and resolution changes. Include negative-origin portrait and mixed DPI.
 - [ ] AC-09, 15–17 with approved enterprise dashboards, real session expiry/MFA, enterprise TLS/proxy policy and managed-runtime prerequisites. Exercise missing runtime and deliberate removal of DDC data in a disposable Windows account.
 - [ ] NFR-01–07 and AC-22 on the specified Windows hardware. Collect 20 warm/cold samples, four/nine-view CPU and private working set, p95 transition timings and a 24-hour soak with visual observations. Use tests/Measure-Wall.ps1 after warmup.

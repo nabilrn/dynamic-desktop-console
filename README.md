@@ -4,7 +4,7 @@ Dynamic Desktop Console presents up to nine independent web dashboards on one ex
 
 ## Windows installer
 
-Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** from Start. The unsigned development installer installs for the current user and supports removal through Installed apps. It requires the x64 .NET 10 Desktop Runtime and Microsoft Edge WebView2 Evergreen Runtime.
+Download the [0.1.1 Windows x64 installer](https://raw.githubusercontent.com/nabilrn/dynamic-desktop-console/b9bd898c2f2199b4fee839c55e63ab1c9bacfc62/downloads/DynamicDesktopConsole-Setup-x64.exe). Run DynamicDesktopConsole-Setup-x64.exe and open **Dynamic Desktop Console** from Start. The unsigned development installer installs for the current user and supports removal through Installed apps. It requires the x64 .NET 10 Desktop Runtime and Microsoft Edge WebView2 Evergreen Runtime.
 
 ## Install and run
 

@@ -2,7 +2,15 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
-## Cloud evidence
+## 0.1.1 Virtual Desktop checkpoint
+
+The updated PRD makes Virtual Desktop the default. Source checkpoint `262be49` implements independent logical browser screens, aspect-preserving fit, Native Viewport, and persisted panel controls. The directly downloadable unsigned installer is on the dedicated development build branch at `b9bd898`. SHA-256 is `b490a9e0ef9459f5a34af36e4fe61250dbac02bce586b6d9434946950a25c91c`. [Installer](https://raw.githubusercontent.com/nabilrn/dynamic-desktop-console/b9bd898c2f2199b4fee839c55e63ab1c9bacfc62/downloads/DynamicDesktopConsole-Setup-x64.exe) · [Installer verification](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48451032106)
+
+Hosted Windows verified the Full HD logical viewport and screen, desktop media query, baseline DPR, fractional native pointer coordinates, keyboard, wheel input, scoped HTML fullscreen, approved shared-storage popup, native mode restoration and neighbor isolation. At 125% browser zoom the page reported `[1536,864,1920,1080,1.25]` for inner size, screen size and DPR. FHD and 4K grid geometries were applied as real browser tile extents. The largest actual runner display mode was 1920×1080. [Windows test log](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48450979348)
+
+System scaling passed at 100%, 125% and 150%, confirmed using HWND DPI and the native browser DPR before applying the logical override. Geometry checks also passed at 200%. The virtual display clamped an explicit 192-DPI request to 168 DPI (175%). The 200% live test remains in the matrix for a capable test machine. Physical TV size, actual 4K output and mixed-monitor hot-plug remain hardware gates.
+
+## Earlier cloud evidence
 
 - Core checks pass on Linux and hosted Windows. The suite exercises 7,000 generated grids, URL validation, retry cap and jitter, dormant assignments, atomic saves, backup loading and preservation of corrupt/newer-schema originals.
 - On hosted Windows, commit `1813ec4` verified nine live browsers, independent zoom, HTML fullscreen through a focused fixture button, neighbor document identity, display focus/restore and shrink/expand. The initial test timed out without a focused user gesture. [Windows run](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48029741963)
@@ -13,7 +21,7 @@ Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dyn
 
 ## Resume point
 
-Application and test code through `b529503` are verified on hosted Windows. Subsequent workflow pinning and checkpoint documentation are tracked on the branch. Use the latest green **Windows build and verification** run on its tip for the evaluation binary. Start with the physical test matrix and record hardware, raw measurements and observed failures in a new evidence entry. Do not repeat completed cloud checks manually unless the application or environment changes.
+Resume from the development branch tip. Use the 0.1.1 checkpoint above for the rendering contract and installer. Use the latest green **Windows build and verification** run on its tip for the evaluation binary. Start with the physical test matrix and record hardware, raw measurements and observed failures in a new evidence entry. Do not repeat completed cloud checks manually unless the application or environment changes.
 
 ## Release assessment
 

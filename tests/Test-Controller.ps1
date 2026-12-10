@@ -33,10 +33,15 @@ try {
     Edit 'PanelName' 'Fixture one'
     Edit 'Startup' 'http://127.0.0.1:8765/?panel=1'
     Edit 'Zoom' '75'
+    Edit 'Resolution' '1600x900'
     Click 'Apply assignment'
     Edit 'ProfileName' 'CI acceptance fixture'
     Click 'Save as copy'
     Wait-For { (Find-Control $id 'Notice').Current.Name -like 'Saved CI acceptance fixture*' } 'saved profile' | Out-Null
+    $profileDir=Join-Path $env:LOCALAPPDATA 'DynamicDesktopConsole/profiles'
+    $profile=Get-ChildItem $profileDir -Filter '*.json' | ForEach-Object { Get-Content $_.FullName -Raw | ConvertFrom-Json } | Where-Object name -eq 'CI acceptance fixture' | Select-Object -First 1
+    $viewport=$profile.panels[0].viewport
+    if ($viewport.width -ne 1600 -or $viewport.height -ne 900 -or $viewport.mode -ne 0) { throw 'Edited desktop viewport was not saved' }
     $second = Start-Process -FilePath $Executable -PassThru
     if (!$second.WaitForExit(10000) -or $second.ExitCode -ne 0) { throw 'Second launch did not return to the existing controller.' }
     $targets = Find-Control $id 'Targets'

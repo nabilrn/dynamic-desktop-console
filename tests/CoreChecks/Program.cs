@@ -124,6 +124,13 @@ try
     store.Save(p);
     Check(store.Load(p.Id, true).Layout == new GridSize(2, 2), "last known good");
     var file = Directory.GetFiles(temp.FullName, "*.json").Single();
+    var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+    legacy["panels"]![0]!.AsObject().Remove("viewport");
+    File.WriteAllText(file, legacy.ToJsonString());
+    Check(
+        store.Load(p.Id).Panels.Single().Viewport == new DesktopViewport(),
+        "legacy profile defaults to a Full HD virtual desktop"
+    );
     foreach (var bad in new[] { "{", "{\"schemaVersion\":2}", "{}" })
     {
         File.WriteAllText(file, bad);
