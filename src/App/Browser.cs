@@ -130,7 +130,7 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
                     if (requestGeneration != generation || !owner.IsVisible || explicitTarget?.Invoke() != target)
                         return;
                     var answer = MessageBox.Show(owner,
-                        $"The TLS certificate does not match {authority}.\\n\\nSHA-256 fingerprint:\\n{fingerprint}\\n\\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).\\n\\nTrust this certificate for this session?",
+                        $"The TLS certificate does not match {authority}.\n\nSHA-256 fingerprint:\n{fingerprint}\n\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).\n\nTrust this certificate for this session?",
                         "Certificate name mismatch", MessageBoxButton.YesNo,
                         MessageBoxImage.Warning, MessageBoxResult.No);
                     if (answer == MessageBoxResult.Yes && requestGeneration == generation
