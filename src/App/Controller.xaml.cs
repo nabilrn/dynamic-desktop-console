@@ -20,6 +20,7 @@ public partial class Controller : Window
     Profile profile = new();
     Display? Target => Targets.SelectedItem as Display;
     Wall? wall;
+    readonly DispatcherTimer displayWatch = new() { Interval = TimeSpan.FromSeconds(2) };
     int slot;
     bool binding,
         locked,
@@ -42,9 +43,11 @@ public partial class Controller : Window
         Layouts.ItemsSource = GridSize.Presets;
         PreviewKeyDown += Shortcut;
         Loaded += (_, _) => Guard(Initialize);
+        displayWatch.Tick += (_, _) => Guard(CheckDisplay);
         Closed += (_, _) =>
         {
             ready = false;
+            displayWatch.Stop();
             Stop();
             foreach (var w in identifiers.ToArray())
                 w.Close();
@@ -103,6 +106,7 @@ public partial class Controller : Window
             Say(
                 "Install the Microsoft Edge WebView2 Evergreen Runtime through your IT-approved channel, then restart."
             );
+        displayWatch.Start();
         if (profile.AutoStart && Target is { Primary: false, Unique: true })
             Start();
     }
@@ -219,11 +223,29 @@ public partial class Controller : Window
         SelectSlot(slot);
     }
 
+    // Fallback when a docking station or display driver misses a topology notification.
+    void CheckDisplay()
+    {
+        if (!ready || locked || identifiers.Count != 0 || (wall == null && !paused))
+            return;
+        var displays = Displays.Read();
+        var match = displays.SingleOrDefault(d => d.Unique && d.Id == profile.Target);
+        if (wall != null && !wall.MatchesTarget(displays))
+        {
+            Pause();
+            RefreshTargets();
+        }
+        else if (match != Target)
+            RefreshTargets();
+    }
+
     void RefreshTargets()
     {
         if (!ready)
             return;
         var displays = Displays.Read();
+        if (wall != null && !wall.MatchesTarget(displays))
+            Pause();
         binding = true;
         Targets.ItemsSource = displays;
         Targets.SelectedItem = displays.SingleOrDefault(d => d.Unique && d.Id == profile.Target);
@@ -243,8 +265,8 @@ public partial class Controller : Window
                 "Choose an extended display. If none is available, use Win+P → Extend. A disconnected wall stays paused."
             );
         else if (paused)
-            Say("Target available. Choose Start / Resume wall.");
-        if (paused && !locked && profile.AutoResume && Target is { Unique: true, Primary: false })
+            Say("Previous wall cleared. Target available. Choose Start / Resume wall.");
+        if (paused && !locked && identifiers.Count == 0 && profile.AutoResume && Target is { Unique: true, Primary: false })
             Start();
     }
 
@@ -588,7 +610,7 @@ public partial class Controller : Window
 
     void Start()
     {
-        if (wall != null || locked)
+        if (wall != null || locked || identifiers.Count != 0)
             return;
         if (!sessionNotifications)
             throw new InvalidOperationException(

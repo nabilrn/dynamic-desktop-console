@@ -368,6 +368,7 @@ internal sealed class BrowserTile : IDisposable
     ulong? stoppedNavigation;
     public NetworkTrace? Trace { get; set; }
     bool dead;
+    bool hideUntilLoaded;
     public bool Auth { get; private set; }
     public bool WebsiteFullscreen { get; private set; }
     public string? CurrentAddress { get; private set; }
@@ -441,7 +442,7 @@ internal sealed class BrowserTile : IDisposable
                     () => dead ? null : explicitCertificateTarget,
                     () =>
                     {
-                        if (!dead)
+                        if (!dead && !hideUntilLoaded)
                         {
                             view.Visibility = Visibility.Visible;
                             error.Visibility = Visibility.Collapsed;
@@ -449,11 +450,15 @@ internal sealed class BrowserTile : IDisposable
                     });
                 core.SourceChanged += (_, _) =>
                 {
+                    if (dead)
+                        return;
                     CurrentAddress = core.Source;
                     changed();
                 };
                 core.ContainsFullScreenElementChanged += (_, _) =>
                 {
+                    if (dead)
+                        return;
                     WebsiteFullscreen = core.ContainsFullScreenElement;
                     Apply();
                     changed();
@@ -655,9 +660,16 @@ internal sealed class BrowserTile : IDisposable
 
     void Set(string state, string? reason = null)
     {
+        if (dead)
+            return;
         State = state;
+        if (state is "Crashed" or "Navigation Failed")
+            hideUntilLoaded = true;
+        else if (state == "Loaded")
+            hideUntilLoaded = false;
+        // Never flash the previous document during retries after a failed navigation.
         error.Text = reason ?? state;
-        bool show = state is "Crashed" or "Navigation Failed";
+        bool show = hideUntilLoaded;
         view.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         error.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         Diagnostics.Write("panel", $"{Model.Id} {state} {reason}");
@@ -666,6 +678,8 @@ internal sealed class BrowserTile : IDisposable
 
     public void Apply()
     {
+        if (dead)
+            return;
         title.Content = Model.Name;
         chrome.Visibility =
             Model.Clean || WebsiteFullscreen ? Visibility.Collapsed : Visibility.Visible;
@@ -725,13 +739,23 @@ internal sealed class BrowserTile : IDisposable
     {
         if (dead)
             return;
-        Trace?.Add("panel disposed; capture ended");
-        Trace?.Dispose();
-        Trace = null;
         dead = true;
         timer.Stop();
+        scheduledGet = null;
+        knownGet = null;
+        requestedGet = null;
+        explicitCertificateTarget = null;
         life.Cancel();
-        view.Dispose();
-        life.Dispose();
+        try
+        {
+            Trace?.Add("panel disposed; capture ended");
+            Trace?.Dispose();
+        }
+        finally
+        {
+            Trace = null;
+            try { view.Dispose(); }
+            finally { life.Dispose(); }
+        }
     }
 }

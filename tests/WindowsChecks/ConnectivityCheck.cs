@@ -121,6 +121,19 @@ internal static class ConnectivityCheck
                 await Task.Delay(400);
                 if (tile.State != "Loaded")
                     throw new Exception("Old completion obscured newest document");
+                tile.Go(baseUrl + "/fail");
+                await Wait(() => tile.State == "Navigation Failed", "transient failure");
+                if (tile.View.Visibility != Visibility.Collapsed)
+                    throw new Exception("Failed panel still shows old document");
+                tile.Go(baseUrl + "/slow");
+                await Wait(() => tile.State == "Loading", "recovery navigation");
+                if (tile.View.Visibility != Visibility.Collapsed)
+                    throw new Exception("Recovery exposed stale document");
+                tile.Go(baseUrl + "/ok");
+                await Wait(() => tile.State == "Loaded", "recovered document");
+                if (tile.View.Visibility != Visibility.Visible)
+                    throw new Exception("Recovered document remained hidden");
+                Console.WriteLine($"PASS {mode} failed and recovering panel hides stale content until successful navigation");
                 tile.Go(baseUrl + "/empty");
                 await Task.Delay(900);
                 Console.WriteLine($"HTTP 204 observation: mode={mode} state={tile.State}");
@@ -200,6 +213,12 @@ internal static class ConnectivityCheck
                     {
                         status = "302 Found";
                         extra = "Location: /secret-path?code=fixture-query\r\n";
+                        body = "";
+                    }
+                    if (path == "/fail")
+                    {
+                        status = "503 Service Unavailable";
+                        extra = "Retry-After: 60\r\n";
                         body = "";
                     }
                     if (path == "/empty")

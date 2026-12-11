@@ -533,16 +533,36 @@ static class Program
                     wall.At(1)!.Core!.BrowserProcessId == wall.At(0)!.Core!.BrowserProcessId,
                     "renderer failure recovers in shared environment"
                 );
+                Check(wall.MatchesTarget([target]), "matched target remains valid");
+                Check(!wall.MatchesTarget([]), "missing target requires cleanup");
+                var oldTiles = Enumerable.Range(0, 9).Select(i => wall.At(i)!).ToArray();
                 Displays.Place(wall, target.Area with { X = target.Area.X + 16 });
                 await Until(() => pausedForPlacement);
                 Check(
                     !IsWindowVisible(new System.Windows.Interop.WindowInteropHelper(wall).Handle),
                     "unexpected native move hides the presentation window"
                 );
+                Check(!wall.MatchesTarget([target]), "invalidated wall cannot be reused");
+                wall.Close();
+                Check(oldTiles.All(tile => tile.Core == null)
+                    && Enumerable.Range(0, 9).All(i => wall.At(i) == null)
+                    && ((System.Windows.Controls.Canvas)wall.Content).Children.Count == 0,
+                    "disconnected wall clears all nine old surfaces and browser handles");
+                Check(profile.Panels.Count == 9, "cleanup preserves assignments");
+                var resumed = new Wall(profile, target, session, () => { }, _ => { }, () => { });
+                try
+                {
+                    resumed.Present();
+                    await Until(() => Enumerable.Range(0, 9).All(i => resumed.At(i)?.State == "Loaded"));
+                    Check(Enumerable.Range(0, 9).All(i => resumed.At(i) != oldTiles[i]),
+                        "reconnect creates fresh views without duplicates");
+                }
+                finally { resumed.Close(); }
             }
             finally
             {
-                wall.Close();
+                if (wall.IsLoaded)
+                    wall.Close();
             }
         }
         finally

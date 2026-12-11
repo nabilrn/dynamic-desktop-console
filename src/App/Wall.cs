@@ -25,6 +25,9 @@ internal sealed class Wall : Window
 
     public BrowserTile? At(int slot) => tiles.GetValueOrDefault(slot);
 
+    internal bool MatchesTarget(IEnumerable<Display> displays) =>
+        placed && !closing && target.Unique && displays.Contains(target);
+
     public Wall(
         Profile profile,
         Display target,
@@ -52,10 +55,14 @@ internal sealed class Wall : Window
         Closed += (_, _) =>
         {
             closing = true;
-            foreach (var tile in tiles.Values)
-                tile.Dispose();
-            tiles.Clear();
+            placed = false;
+            FocusSlot = null;
+            foreach (int slot in tiles.Keys.ToArray())
+                Remove(slot);
+            canvas.Children.Clear();
+            crashes.Clear();
             session.CloseDialogs();
+            Diagnostics.Write("wall", "previous presentation cleared");
         };
     }
 
@@ -156,7 +163,9 @@ internal sealed class Wall : Window
     void Add(Panel p)
     {
         int slot = p.Slot!.Value;
-        var t = new BrowserTile(p, session, changed, () => selected(slot), Recover);
+        var t = new BrowserTile(p, session,
+            () => { if (!closing && placed) changed(); },
+            () => { if (!closing && placed) selected(slot); }, Recover);
         tiles.Add(slot, t);
         canvas.Children.Add(t.Surface);
         _ = t.Start();
@@ -166,13 +175,24 @@ internal sealed class Wall : Window
     {
         var tile = tiles[slot];
         tiles.Remove(slot);
-        tile.Dispose();
-        canvas.Children.Remove(tile.Surface);
+        try
+        {
+            tile.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Write("panel-dispose", ex.GetType().Name);
+        }
+        finally
+        {
+            canvas.Children.Remove(tile.Surface);
+        }
     }
 
     void Recover(BrowserTile t, bool shared)
     {
-        if (closing || !placed || restarting)
+        if (closing || !placed || restarting || t.Model.Slot is not int currentSlot
+            || At(currentSlot) != t)
             return;
         if (shared)
         {
@@ -191,7 +211,7 @@ internal sealed class Wall : Window
             if (count >= 2)
                 return;
             crashes[t.Model.Id] = count + 1;
-            Remove(t.Model.Home);
+            Remove(currentSlot);
             Sync();
         }
     }

@@ -2,6 +2,10 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
+## Disconnect cleanup and stale-view recovery
+
+Added a two-second display topology fallback while a wall is active or paused, with explicit target matching, complete old canvas/tile cleanup, and opt-in resume only on the matched external display. Browser callbacks ignore disposed tiles; stale failed pages stay hidden during retry and reappear only after successful navigation. Existing GET retry limits, TLS policy, saved profiles, and shared browser identity remain unchanged. Windows regression assertions cover nine-tile disposal and fresh wall creation after native placement invalidation, and hidden stale content during failed/recovering navigation in both viewport modes. Build and physical HDMI/VPN validation are not yet verified; this does not detect failed in-page streams without a navigation failure.
+
 ## Desktop workspace visual polish
 
 The follow-up checkpoint `e5e3a07d3191c722bba460576ab0f4368f8327dc` supersedes the initial styling at the owner's request: native title bar only, flat sections, tighter 960×680 DIP window, a single primary action, and collapsed Startup options and Tools. All 67 named-control/name and event references matched the preceding XAML. Windows build and visual validation are not yet verified.
