@@ -3,14 +3,14 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   Title="Dynamic Desktop Console"
-  Width="1100" Height="800" MinWidth="660" MinHeight="480"
+  Width="960" Height="680" MinWidth="660" MinHeight="480"
   WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
 >
   <Window.Resources>
     <Style TargetType="Button">
-      <Setter Property="Margin" Value="0,2,6,2" />
-      <Setter Property="Padding" Value="12,6" />
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Margin" Value="0,2,4,2" />
+      <Setter Property="Padding" Value="9,4" />
+      <Setter Property="MinHeight" Value="28" />
     </Style>
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
@@ -18,59 +18,38 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style TargetType="TextBox">
-      <Setter Property="Margin" Value="0,2,6,2" />
-      <Setter Property="Padding" Value="8,5" />
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Margin" Value="0,2,4,2" />
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinHeight" Value="28" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style TargetType="ComboBox">
-      <Setter Property="Margin" Value="0,2,6,2" />
+      <Setter Property="Margin" Value="0,2,4,2" />
       <Setter Property="MinWidth" Value="100" />
-      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="MinHeight" Value="28" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style TargetType="CheckBox">
-      <Setter Property="Margin" Value="0,7,6,3" />
+      <Setter Property="Margin" Value="0,5,4,2" />
     </Style>
     <Style TargetType="Label">
       <Setter Property="Padding" Value="0,3,10,3" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
     <Style x:Key="Section" TargetType="Border">
-      <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="CornerRadius" Value="8" />
-      <Setter Property="Padding" Value="16" />
-      <Setter Property="Margin" Value="0,0,0,14" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,0,0,16" />
     </Style>
     <Style x:Key="SectionTitle" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="17" />
+      <Setter Property="FontSize" Value="14" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Margin" Value="0,0,0,6" />
-    </Style>
-    <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="TextWrapping" Value="Wrap" />
-      <Setter Property="FontSize" Value="12" />
-      <Setter Property="Margin" Value="0,0,0,10" />
     </Style>
   </Window.Resources>
   <DockPanel LastChildFill="True">
     <!-- Native window chrome and a persistent command bar keep emergency actions visible. -->
-    <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1"
-            BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" Padding="20,15">
-      <DockPanel>
-        <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
-          <Button Content="Connection diagnostics" Click="ConnectionClick" />
-          <Button Content="Export diagnostics" Click="ExportClick" />
-        </WrapPanel>
-        <StackPanel>
-          <TextBlock Text="Dynamic Desktop Console" FontSize="23" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-          <TextBlock Text="PRESENTATION WORKSPACE" FontSize="11" FontWeight="SemiBold" Margin="0,3,0,0" />
-        </StackPanel>
-      </DockPanel>
-    </Border>
     <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0"
-            BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" Padding="20,10">
+            BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" Padding="12,6">
       <StackPanel>
         <TextBlock Name="Notice" TextWrapping="Wrap" Margin="0,0,0,6"
                    AutomationProperties.LiveSetting="Polite" />
@@ -83,17 +62,16 @@
       </StackPanel>
     </Border>
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
-      <Grid Margin="20,16,20,2" MinWidth="900">
+      <Grid Margin="12,12,12,0" MinWidth="780">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="46*" />
-          <ColumnDefinition Width="16" />
-          <ColumnDefinition Width="54*" />
+          <ColumnDefinition Width="43*" />
+          <ColumnDefinition Width="18" />
+          <ColumnDefinition Width="57*" />
         </Grid.ColumnDefinitions>
         <StackPanel Grid.Column="0">
           <Border Style="{StaticResource Section}">
             <StackPanel>
               <TextBlock Text="Display &amp; layout" Style="{StaticResource SectionTitle}" />
-              <TextBlock Text="Choose the external display and configure its grid." Style="{StaticResource Hint}" />
               <Label Content="Target display" Target="{Binding ElementName=Targets}" />
               <ComboBox Name="Targets" AutomationProperties.Name="Target display" SelectionChanged="TargetChanged" HorizontalAlignment="Stretch" />
               <WrapPanel>
@@ -103,7 +81,7 @@
               <CheckBox Name="TestPrimary" Click="TestClick" AutomationProperties.Name="Allow this session to present on the primary display for testing">
                 <TextBlock Text="Allow this session to present on the primary display for testing" TextWrapping="Wrap" />
               </CheckBox>
-              <Separator Margin="0,10" />
+              <Separator Margin="0,5" />
               <WrapPanel>
                 <Label Target="{Binding ElementName=Layouts}" Content="_Grid" />
                 <ComboBox Name="Layouts" SelectionChanged="LayoutChanged" />
@@ -120,13 +98,12 @@
           <Border Style="{StaticResource Section}">
             <StackPanel>
               <TextBlock Text="Wall preview" Style="{StaticResource SectionTitle}" />
-              <TextBlock Text="Select a segment to edit its assignment and live browser controls." Style="{StaticResource Hint}" />
-              <UniformGrid Name="Preview" MinHeight="170" Margin="0,2,0,0">
+              <UniformGrid Name="Preview" MinHeight="120" Margin="0,2,0,0">
                 <UniformGrid.Resources>
                   <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                     <Setter Property="Margin" Value="3" />
-                    <Setter Property="Padding" Value="8,9" />
-                    <Setter Property="MinHeight" Value="70" />
+                    <Setter Property="Padding" Value="6,5" />
+                    <Setter Property="MinHeight" Value="48" />
                     <Setter Property="BorderThickness" Value="1" />
                     <Setter Property="HorizontalContentAlignment" Value="Left" />
                     <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -163,25 +140,27 @@
               <Label Target="{Binding ElementName=ProfileName}" Content="Profile _name" />
               <TextBox Name="ProfileName" />
               <WrapPanel Margin="0,4,0,0">
-                <Button Content="Save profile" Click="SaveClick" Style="{StaticResource PrimaryButton}" />
+                <Button Content="Save profile" Click="SaveClick" />
                 <Button Content="Save as copy" Click="CopyClick" />
               </WrapPanel>
-              <CheckBox Name="AutoStart" AutomationProperties.Name="Start on matched external display at launch">
-                <TextBlock Text="Start on matched external display at launch" TextWrapping="Wrap" />
-              </CheckBox>
-              <CheckBox Name="AutoResume" AutomationProperties.Name="Resume on matched external display after reconnect">
-                <TextBlock Text="Resume on matched external display after reconnect" TextWrapping="Wrap" />
-              </CheckBox>
+              <Expander Header="Startup options" Margin="0,6,0,0">
+                <StackPanel>
+                  <CheckBox Name="AutoStart" AutomationProperties.Name="Start on matched external display at launch">
+                    <TextBlock Text="Start on matched external display at launch" TextWrapping="Wrap" />
+                  </CheckBox>
+                  <CheckBox Name="AutoResume" AutomationProperties.Name="Resume on matched external display after reconnect">
+                    <TextBlock Text="Resume on matched external display after reconnect" TextWrapping="Wrap" />
+                  </CheckBox>
+                </StackPanel>
+              </Expander>
             </StackPanel>
           </Border>
         </StackPanel>
         <StackPanel Grid.Column="2">
           <Border Style="{StaticResource Section}">
             <StackPanel>
-              <TextBlock Text="SELECTED SEGMENT" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4" />
-              <TextBlock Name="PanelTitle" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,6" />
-              <TextBlock Name="PanelStatus" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,12" />
-              <TextBlock Text="Assignment" Style="{StaticResource SectionTitle}" />
+              <TextBlock Name="PanelTitle" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6" />
+              <TextBlock Name="PanelStatus" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,5" />
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*" />
@@ -193,14 +172,12 @@
                 </StackPanel>
                 <StackPanel Grid.Column="1">
                   <Label Target="{Binding ElementName=Interval}" Content="Re_load interval (s)" />
-                  <TextBox Name="Interval" />
+                  <TextBox Name="Interval" ToolTip="0 = manual; otherwise at least 60 seconds." />
                 </StackPanel>
               </Grid>
               <Label Target="{Binding ElementName=Startup}" Content="_Startup URL" />
               <TextBox Name="Startup" />
-              <TextBlock Text="Reload interval: 0 = manual; otherwise at least 60 seconds." Style="{StaticResource Hint}" Margin="0,4,0,8" />
-              <Separator Margin="0,8" />
-              <TextBlock Text="Rendering" Style="{StaticResource SectionTitle}" />
+              <Separator Margin="0,5" />
               <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering mode" />
               <ComboBox Name="RenderingMode">
                 <ComboBoxItem>Virtual Desktop</ComboBoxItem>
@@ -227,7 +204,7 @@
                   </ComboBox>
                 </StackPanel>
               </Grid>
-              <Label Target="{Binding ElementName=Zoom}" Content="_Zoom %" Margin="0,6,0,0" />
+              <Label Target="{Binding ElementName=Zoom}" Content="_Zoom % (50–200)" />
               <WrapPanel>
                 <Button Name="ZoomOut" Content="−" AutomationProperties.Name="Zoom out" ToolTip="Zoom out 10 percentage points" Click="ZoomOutClick" MinWidth="38" />
                 <TextBox Name="Zoom" Width="60" KeyDown="ZoomKeyDown" />
@@ -235,9 +212,8 @@
                 <Button Name="ApplyZoom" Content="Apply zoom" Click="ApplyZoomClick" />
                 <Button Name="ResetZoom" Content="Reset zoom" Click="ZoomClick" />
               </WrapPanel>
-              <TextBlock Text="Selected panel only · live · 50–200%" Style="{StaticResource Hint}" Margin="0,4,0,8" />
               <WrapPanel>
-                <Button Content="Apply assignment" Click="ApplyClick" Style="{StaticResource PrimaryButton}" />
+                <Button Content="Apply assignment" Click="ApplyClick" />
                 <Button Content="Clear assignment" Click="ClearClick" />
               </WrapPanel>
             </StackPanel>
@@ -247,7 +223,7 @@
               <TextBlock Text="Live browser" Style="{StaticResource SectionTitle}" />
               <Label Target="{Binding ElementName=Address}" Content="_Navigate to" />
               <DockPanel>
-                <Button DockPanel.Dock="Right" Click="GoClick" Content="Go" Style="{StaticResource PrimaryButton}" />
+                <Button DockPanel.Dock="Right" Click="GoClick" Content="Go" />
                 <TextBox Name="Address" />
               </DockPanel>
               <WrapPanel>
@@ -257,22 +233,23 @@
                 <Button Content="Stop loading" Click="StopLoadingClick" />
               </WrapPanel>
               <Button Content="Mark / clear authentication required" Click="AuthClick" HorizontalAlignment="Left" />
-              <Separator Margin="0,10" />
-              <TextBlock Text="Presentation controls" Style="{StaticResource SectionTitle}" />
+              <Separator Margin="0,5" />
               <WrapPanel>
                 <Button Content="Toggle segment fullscreen" Click="CleanClick" ToolTip="F11" />
                 <Button Content="Focus on display" Click="FocusClick" ToolTip="Ctrl+F11" />
               </WrapPanel>
-              <TextBlock Text="F11: segment fullscreen · Ctrl+F11: focus · Esc: restore" Style="{StaticResource Hint}" Margin="0,4,0,0" />
             </StackPanel>
           </Border>
-          <Border Style="{StaticResource Section}">
-            <StackPanel>
-              <TextBlock Text="Browser data" Style="{StaticResource SectionTitle}" />
-              <TextBlock Text="Manage the local shared browser identity. Clearing data can sign out all panels." Style="{StaticResource Hint}" />
-              <Button Content="Clear shared browser data" Click="ClearDataClick" HorizontalAlignment="Left" />
+          <Expander Header="Tools" Margin="0,0,0,12">
+            <StackPanel Margin="0,4,0,0">
+              <WrapPanel>
+                <Button Content="Connection diagnostics" Click="ConnectionClick" />
+                <Button Content="Export diagnostics" Click="ExportClick" />
+              </WrapPanel>
+              <Button Content="Clear shared browser data" Click="ClearDataClick" HorizontalAlignment="Left"
+                      ToolTip="Clearing shared data can sign out all panels." />
             </StackPanel>
-          </Border>
+          </Expander>
         </StackPanel>
       </Grid>
     </ScrollViewer>
