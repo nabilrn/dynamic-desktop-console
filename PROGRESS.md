@@ -4,6 +4,8 @@ Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dyn
 
 ## Desktop workspace visual polish
 
+The follow-up checkpoint `e5e3a07d3191c722bba460576ab0f4368f8327dc` supersedes the initial styling at the owner's request: native title bar only, flat sections, tighter 960×680 DIP window, a single primary action, and collapsed Startup options and Tools. All 67 named-control/name and event references matched the preceding XAML. Windows build and visual validation are not yet verified.
+
 Controller source checkpoint `328e51475f71c7b68b3b3ceeaec5fb259e272ac8` replaces the long vertical form with a two-column operator workspace: display and layout, schematic wall preview and saved profiles on the left; selected segment assignment, rendering and zoom, live navigation and browser data on the right. Persistent Start/Stop/Restore controls, native Windows window chrome and system theme resources are retained. The preview now has wrapped labels and an accent outline for the selected slot. No WebView, wall placement, profile or networking code changed. All original named controls and event handler references were statically checked against the previous XAML; this is not a runtime test. [Windows verification run](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48688320006) was in progress when recorded. Check the exact current push run before using its development artifact. Visual review on a real Windows desktop, light/dark/high contrast, keyboard access and narrow-window/DPI checks remain open. No production release or main merge is approved.
 
 ## 0.1.4 Live panel zoom
