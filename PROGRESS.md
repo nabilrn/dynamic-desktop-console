@@ -2,6 +2,10 @@
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.
 
+## Desktop workspace visual polish
+
+Controller source checkpoint `328e51475f71c7b68b3b3ceeaec5fb259e272ac8` replaces the long vertical form with a two-column operator workspace: display and layout, schematic wall preview and saved profiles on the left; selected segment assignment, rendering and zoom, live navigation and browser data on the right. Persistent Start/Stop/Restore controls, native Windows window chrome and system theme resources are retained. The preview now has wrapped labels and an accent outline for the selected slot. No WebView, wall placement, profile or networking code changed. All original named controls and event handler references were statically checked against the previous XAML; this is not a runtime test. [Windows verification run](https://github.com/nabilrn/dynamic-desktop-console/actions/runs/48688320006) was in progress when recorded. Check the exact current push run before using its development artifact. Visual review on a real Windows desktop, light/dark/high contrast, keyboard access and narrow-window/DPI checks remain open. No production release or main merge is approved.
+
 ## 0.1.4 Live panel zoom
 
 Added direct selected-panel zoom controls in the controller, ±10 percentage points, manual 50–200%, Enter/apply and reset. Grid preview shows each assigned panel's percentage. Reuses the existing BrowserTile.Apply path without navigation or changes to layout geometry. Save profile persists changes. Packaged-controller regression added; verify CI on this revision and physical TV before claiming field validation.
