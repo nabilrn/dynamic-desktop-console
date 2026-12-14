@@ -107,13 +107,6 @@
                     <Setter Property="BorderThickness" Value="1" />
                     <Setter Property="HorizontalContentAlignment" Value="Left" />
                     <Setter Property="VerticalContentAlignment" Value="Center" />
-                    <Setter Property="ContentTemplate">
-                      <Setter.Value>
-                        <DataTemplate>
-                          <TextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="12" />
-                        </DataTemplate>
-                      </Setter.Value>
-                    </Setter>
                     <Style.Triggers>
                       <Trigger Property="FontWeight" Value="Bold">
                         <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
