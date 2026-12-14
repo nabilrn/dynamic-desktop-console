@@ -173,6 +173,15 @@
               </Grid>
               <Label Target="{Binding ElementName=Startup}" Content="_Startup URL" />
               <TextBox Name="Startup" />
+              <Label Target="{Binding ElementName=HealthProbe}" Content="Endpoint health probe URL (optional)" />
+              <TextBox Name="HealthProbe" ToolTip="Unauthenticated HTTP GET; no browser cookies or credentials. Leave blank to disable." />
+              <WrapPanel>
+                <Label Target="{Binding ElementName=HealthProbeInterval}" Content="Probe interval (s)" />
+                <TextBox Name="HealthProbeInterval" Width="72" ToolTip="15–3600 seconds; default 30." />
+                <TextBlock Text="Blank URL disables probing" FontSize="11"
+                           Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"
+                           VerticalAlignment="Center" Margin="4,0,0,0" />
+              </WrapPanel>
               <Separator Margin="0,5" />
               <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering mode" />
               <ComboBox Name="RenderingMode">
