@@ -393,11 +393,11 @@ public partial class Controller : Window
         _ => SystemColors.GrayTextBrush,
     };
 
-    static string SuccessAge(DateTime? timestamp)
+    internal static string SuccessAge(DateTime? timestamp, DateTime? now = null)
     {
         if (timestamp == null)
             return "—";
-        var elapsed = DateTime.UtcNow - DateTime.SpecifyKind(timestamp.Value, DateTimeKind.Utc);
+        var elapsed = (now ?? DateTime.UtcNow) - DateTime.SpecifyKind(timestamp.Value, DateTimeKind.Utc);
         if (elapsed < TimeSpan.Zero)
             elapsed = TimeSpan.Zero;
         if (elapsed.TotalDays >= 1)
