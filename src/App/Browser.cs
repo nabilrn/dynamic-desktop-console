@@ -694,7 +694,7 @@ internal sealed class BrowserTile : IDisposable
         }));
     }
 
-    internal void NotifyNetworkChangedForTest() => QueueNetworkRecovery("test signal");
+    internal void NotifyNetworkRestored() => QueueNetworkRecovery("network restored");
 
     void ScheduleRefresh() =>
         refreshDue = DateTime.UtcNow.AddSeconds((double)Model.RefreshSeconds + Model.Home);
