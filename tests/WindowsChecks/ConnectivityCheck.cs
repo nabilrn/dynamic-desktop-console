@@ -296,7 +296,7 @@ internal static class ConnectivityCheck
                         extra += "Cache-Control: no-store\r\n";
                     if (path == "/recover")
                     {
-                        if (Interlocked.Increment(ref recoveryRequests) == 1)
+                        if (Interlocked.Increment(ref recoveryRequests) % 2 == 1)
                         {
                             status = "503 Service Unavailable";
                             body = "";
