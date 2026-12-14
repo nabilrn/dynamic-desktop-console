@@ -679,7 +679,7 @@ internal sealed class BrowserTile : IDisposable
 
     void QueueNetworkRecovery(string reason)
     {
-        if (dead || scheduledGet == null || Auth || State != "Navigation Failed")
+        if (dead || Surface.Dispatcher.HasShutdownStarted || Surface.Dispatcher.HasShutdownFinished)
             return;
         Surface.Dispatcher.BeginInvoke(new Action(() =>
         {
