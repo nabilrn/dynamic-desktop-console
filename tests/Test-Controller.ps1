@@ -54,10 +54,10 @@ try {
     $targets.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     (Find-Control $id 'TestPrimary').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Click 'Start / Resume wall'
-    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Loaded*' } 'first live panel in packaged application' | Out-Null
+    Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Healthy*' } 'first live panel in packaged application' | Out-Null
     function Assert-Zoom([string]$Expected) {
         Wait-For { (Find-Control $id 'Zoom').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $Expected } "zoom $Expected" | Out-Null
-        if ((Find-Control $id 'PanelStatus').Current.Name -notlike '*Loaded*') { throw 'Live zoom changed navigation state' }
+        if ((Find-Control $id 'PanelStatus').Current.Name -notlike '*Healthy*') { throw 'Live zoom changed navigation state' }
     }
     Click 'Zoom in'
     Assert-Zoom '85'
