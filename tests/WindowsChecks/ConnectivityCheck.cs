@@ -158,7 +158,7 @@ internal static class ConnectivityCheck
                 if (tile.Health != "Retrying" || tile.LastHttpStatus != 503 || !tile.RetryPending)
                     throw new Exception("HTTP 503 retry health was not surfaced");
                 int failCount = fixture.FailRequests;
-                tile.NotifyNetworkChangedForTest();
+                tile.NotifyNetworkRestored();
                 await Task.Delay(1200);
                 if (fixture.FailRequests != failCount || !tile.RetryPending)
                     throw new Exception("Network event bypassed the origin's Retry-After delay");
