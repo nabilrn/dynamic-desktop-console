@@ -83,6 +83,8 @@ internal static class ConnectivityCheck
             var model = new Ddc.Panel
             {
                 StartupUrl = baseUrl + "/ok",
+                HealthProbeUrl = baseUrl + "/health-ok",
+                HealthProbeIntervalSeconds = 15,
                 Viewport = new() { Mode = mode },
             };
             using var tile = new BrowserTile(model, session, () => { }, () => { }, (_, _) => { });
@@ -92,8 +94,24 @@ internal static class ConnectivityCheck
             {
                 await tile.Start();
                 await Wait(() => tile.State == "Loaded", "private HTTP startup " + mode);
+                await Wait(() => tile.ProbeHealth == "Healthy" && tile.LastProbeHttpStatus == 200,
+                    "independent HTTP health probe " + mode);
                 if (tile.Health != "Healthy" || tile.LastHttpStatus != 200 || tile.LastSuccess == null)
                     throw new Exception("Successful navigation health metadata missing");
+                tile.Model.HealthProbeUrl = baseUrl + "/health-fail";
+                tile.Apply();
+                await Wait(() => tile.ProbeHealth == "Failed" && tile.LastProbeHttpStatus == 503,
+                    "failed endpoint health probe " + mode);
+                if (tile.Health != "Healthy" || tile.LastHttpStatus != 200)
+                    throw new Exception("Endpoint probe failure incorrectly changed browser navigation health");
+                tile.Model.HealthProbeUrl = "";
+                tile.Apply();
+                if (tile.ProbeHealth != "Disabled")
+                    throw new Exception("Clearing endpoint URL did not disable probing");
+                tile.Model.HealthProbeUrl = baseUrl + "/health-ok";
+                tile.Apply();
+                await Wait(() => tile.ProbeHealth == "Healthy" && tile.LastProbeHttpStatus == 200,
+                    "endpoint health probe recovery " + mode);
                 tile.MarkAuth();
                 if (tile.Health != "Auth Required")
                     throw new Exception("Authentication-required health state missing");
@@ -227,6 +245,13 @@ internal static class ConnectivityCheck
                         extra = "Location: /secret-path?code=fixture-query\r\n";
                         body = "";
                     }
+                    if (path == "/health-fail")
+                    {
+                        status = "503 Service Unavailable";
+                        body = "";
+                    }
+                    if (path == "/health-ok" || path == "/health-fail")
+                        extra += "Cache-Control: no-store\r\n";
                     if (path == "/fail")
                     {
                         status = "503 Service Unavailable";
