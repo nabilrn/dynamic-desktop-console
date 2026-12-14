@@ -449,7 +449,7 @@ public partial class Controller : Window
             {
                 Text = health + (t?.LastHttpStatus is int code ? $" · HTTP {code}" : "")
                     + (t != null ? $" · {SuccessAge(t.LastSuccess)}" : "")
-                    + (p?.HealthProbeUrl.Length > 0 ? $" · probe {t?.ProbeHealth ?? "Waiting"}" : ""),
+                    + (!string.IsNullOrWhiteSpace(p?.HealthProbeUrl) ? $" · probe {t?.ProbeHealth ?? "Waiting"}" : ""),
                 FontSize = 11,
                 Foreground = SystemColors.GrayTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
