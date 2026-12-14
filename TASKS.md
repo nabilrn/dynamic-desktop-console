@@ -12,6 +12,7 @@
 - [x] Per-panel navigation health, retry/auth state, last HTTP response, last successful navigation, and minimal controller status indicators; Windows fixture regressions cover healthy, auth-required, HTTP 503 retry, HTTP 403 failure and recovery.
 - [x] Aggregate wall health summary beneath the preview; packaged-controller smoke test verifies the live healthy-panel count.
 - [x] Live age of last successful top-level navigation, with explicit UI wording that dashboard data freshness is not measured; deterministic Windows formatting checks.
+- [x] Optional per-panel HTTP health probe with persisted URL/interval, isolated no-cookie/no-credential GET, no redirects, strict TLS, timeout and independent status; core and Windows fixture regressions cover success, redirect, failure, recovery and legacy profiles.
 - [x] Windows CI, locked restore, Release build, framework-dependent ZIP, SHA-256, packaged controller test, real WebView2 tests, fixture and physical acceptance runbook.
 
 - [x] Verified actual browser shortcut forwarding, scoped HTML fullscreen, shared-profile popup consent, secure TLS failure, denied geolocation, HTTP Retry-After, renderer/runtime recovery and native move suppression on hosted Windows.
