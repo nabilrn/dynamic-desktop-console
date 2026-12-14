@@ -10,6 +10,7 @@
 - [x] Local profiles, dormant assignments, normal shared sign-in, consented operator popups, clear-all, startup/runtime detection and diagnostics export.
 - [x] Navigation retry budget, explicit retry, staggered GET refresh, staged initialization, browser/renderer failure recovery and single-instance activation.
 - [x] Per-panel navigation health, retry/auth state, last HTTP response, last successful navigation, and minimal controller status indicators; Windows fixture regressions cover healthy, auth-required, HTTP 503 retry, HTTP 403 failure and recovery.
+- [x] Live age of last successful top-level navigation, with explicit UI wording that dashboard data freshness is not measured; deterministic Windows formatting checks.
 - [x] Windows CI, locked restore, Release build, framework-dependent ZIP, SHA-256, packaged controller test, real WebView2 tests, fixture and physical acceptance runbook.
 
 - [x] Verified actual browser shortcut forwarding, scoped HTML fullscreen, shared-profile popup consent, secure TLS failure, denied geolocation, HTTP Retry-After, renderer/runtime recovery and native move suppression on hosted Windows.
