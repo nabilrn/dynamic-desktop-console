@@ -55,6 +55,8 @@ try {
     (Find-Control $id 'TestPrimary').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     Click 'Start / Resume wall'
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Healthy*' } 'first live panel in packaged application' | Out-Null
+    Wait-For { (Find-Control $id 'WallHealthSummary').Current.Name -like '*1 healthy*' } 'wall health summary' | Out-Null
+    Write-Output 'PASS wall health summary reflects live panel state'
     function Assert-Zoom([string]$Expected) {
         Wait-For { (Find-Control $id 'Zoom').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $Expected } "zoom $Expected" | Out-Null
         if ((Find-Control $id 'PanelStatus').Current.Name -notlike '*Healthy*') { throw 'Live zoom changed navigation state' }
