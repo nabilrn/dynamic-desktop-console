@@ -88,15 +88,22 @@ using System.Runtime.InteropServices;
 public static class FixtureMouse {
     [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, System.UIntPtr info);
+    [DllImport("user32")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
 }
 '@
     $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     [void][FixtureMouse]::SetCursorPos([int]($screen.Width / 8),[int]($screen.Height / 3))
     [FixtureMouse]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     [FixtureMouse]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    # Inject physical key-down/up events. WScript SendKeys can leave modifier state
+    # ambiguous when a hosted WebView owns focus on Windows CI.
     $shell.SendKeys('{F11}')
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like 'Normal*' } 'F11 from live browser' | Out-Null
-    $shell.SendKeys('^{F11}')
+    Start-Sleep -Milliseconds 250
+    [FixtureMouse]::keybd_event(0x11,0,0,[UIntPtr]::Zero) # Ctrl down
+    [FixtureMouse]::keybd_event(0x7A,0,0,[UIntPtr]::Zero) # F11 down
+    [FixtureMouse]::keybd_event(0x7A,0,2,[UIntPtr]::Zero) # F11 up
+    [FixtureMouse]::keybd_event(0x11,0,2,[UIntPtr]::Zero) # Ctrl up
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Display focus*' } 'Ctrl+F11 from live browser' | Out-Null
     $shell.SendKeys('{ESC}')
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Grid*' } 'Esc restore' | Out-Null
