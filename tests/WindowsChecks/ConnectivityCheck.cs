@@ -96,8 +96,14 @@ internal static class ConnectivityCheck
                 await Wait(() => tile.State == "Loaded", "private HTTP startup " + mode);
                 await Wait(() => tile.ProbeHealth == "Healthy" && tile.LastProbeHttpStatus == 200,
                     "independent HTTP health probe " + mode);
+                if (fixture.ProbeReceivedCredentials)
+                    throw new Exception("Endpoint health probe forwarded browser credentials");
                 if (tile.Health != "Healthy" || tile.LastHttpStatus != 200 || tile.LastSuccess == null)
                     throw new Exception("Successful navigation health metadata missing");
+                tile.Model.HealthProbeUrl = baseUrl + "/health-redirect";
+                tile.Apply();
+                await Wait(() => tile.ProbeHealth == "Failed" && tile.LastProbeHttpStatus == 302,
+                    "health probe does not follow redirects " + mode);
                 tile.Model.HealthProbeUrl = baseUrl + "/health-fail";
                 tile.Apply();
                 await Wait(() => tile.ProbeHealth == "Failed" && tile.LastProbeHttpStatus == 503,
@@ -184,6 +190,7 @@ internal static class ConnectivityCheck
         public readonly IPAddress Address;
         readonly TcpListener listener;
         readonly CancellationTokenSource stop = new();
+        public volatile bool ProbeReceivedCredentials;
         public string Base => $"http://{Address}:{((IPEndPoint)listener.LocalEndpoint).Port}";
 
         public PrivateFixture()
@@ -232,8 +239,14 @@ internal static class ConnectivityCheck
                     using var stream = client.GetStream();
                     using var reader = new StreamReader(stream, Encoding.ASCII);
                     var request = await reader.ReadLineAsync(ct) ?? "";
-                    while (await reader.ReadLineAsync(ct) is { Length: > 0 }) { }
+                    var headers = new List<string>();
+                    while (await reader.ReadLineAsync(ct) is { Length: > 0 } line)
+                        headers.Add(line);
                     var path = request.Split(' ').ElementAtOrDefault(1) ?? "";
+                    if (path.StartsWith("/health-", StringComparison.Ordinal)
+                        && headers.Any(h => h.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase)
+                            || h.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)))
+                        ProbeReceivedCredentials = true;
                     if (path == "/slow")
                         await Task.Delay(12000, ct);
                     string body = "<title>Private fixture</title>";
@@ -250,7 +263,13 @@ internal static class ConnectivityCheck
                         status = "503 Service Unavailable";
                         body = "";
                     }
-                    if (path == "/health-ok" || path == "/health-fail")
+                    if (path == "/health-redirect")
+                    {
+                        status = "302 Found";
+                        extra = "Location: /health-ok\r\n";
+                        body = "";
+                    }
+                    if (path.StartsWith("/health-", StringComparison.Ordinal))
                         extra += "Cache-Control: no-store\r\n";
                     if (path == "/fail")
                     {
