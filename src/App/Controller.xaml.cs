@@ -435,7 +435,7 @@ public partial class Controller : Window
                 ? p?.StartupUrl
                 : $"{t.CurrentAddress ?? p?.StartupUrl}\nHealth: {t.Health}\nLast HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"}";
             btn.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
-                $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int status ? $"HTTP {status}" : "no HTTP status")}");
+                $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}");
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
         }
         PanelStatus.ToolTip = Tile?.CurrentAddress;
@@ -444,7 +444,7 @@ public partial class Controller : Window
             + (
                 Tile is { } t1
                     ? $" · {t1.Health}"
-                        + (t1.LastHttpStatus is int status ? $" · HTTP {status}" : "")
+                        + (t1.LastHttpStatus is int selectedHttpCode ? $" · HTTP {selectedHttpCode}" : "")
                         + $" · last successful navigation {t1.LastSuccess?.ToLocalTime().ToString("T") ?? "—"}"
                     : ""
             );
