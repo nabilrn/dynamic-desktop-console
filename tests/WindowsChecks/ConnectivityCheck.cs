@@ -92,6 +92,14 @@ internal static class ConnectivityCheck
             {
                 await tile.Start();
                 await Wait(() => tile.State == "Loaded", "private HTTP startup " + mode);
+                if (tile.Health != "Healthy" || tile.LastHttpStatus != 200 || tile.LastSuccess == null)
+                    throw new Exception("Successful navigation health metadata missing");
+                tile.MarkAuth();
+                if (tile.Health != "Auth Required")
+                    throw new Exception("Authentication-required health state missing");
+                tile.MarkAuth();
+                if (tile.Health != "Healthy")
+                    throw new Exception("Health did not return after authentication cleared");
                 using var trace = new NetworkTrace();
                 tile.Trace = trace;
                 await trace.Attach(tile.Core!, mode.ToString());
@@ -123,6 +131,8 @@ internal static class ConnectivityCheck
                     throw new Exception("Old completion obscured newest document");
                 tile.Go(baseUrl + "/fail");
                 await Wait(() => tile.State == "Navigation Failed", "transient failure");
+                if (tile.Health != "Retrying" || tile.LastHttpStatus != 503 || !tile.RetryPending)
+                    throw new Exception("HTTP 503 retry health was not surfaced");
                 if (tile.View.Visibility != Visibility.Collapsed)
                     throw new Exception("Failed panel still shows old document");
                 tile.Go(baseUrl + "/slow");
@@ -131,6 +141,8 @@ internal static class ConnectivityCheck
                     throw new Exception("Recovery exposed stale document");
                 tile.Go(baseUrl + "/ok");
                 await Wait(() => tile.State == "Loaded", "recovered document");
+                if (tile.Health != "Healthy" || tile.LastHttpStatus != 200 || tile.RetryPending)
+                    throw new Exception("Recovered panel health metadata is incorrect");
                 if (tile.View.Visibility != Visibility.Visible)
                     throw new Exception("Recovered document remained hidden");
                 Console.WriteLine($"PASS {mode} failed and recovering panel hides stale content until successful navigation");

@@ -1,3 +1,7 @@
+## 0.1.5 Panel health monitoring — phase 1
+
+The controller preview now shows a compact per-panel health dot and label: Healthy, Loading, Retrying, Auth Required, Failed, or Stopped. It exposes the last completed top-level HTTP response and the selected panel's last successful navigation time. Retry state is derived from the existing bounded GET retry mechanism; no retry policy or TLS behavior changed. Windows fixture checks cover HTTP 200, operator-marked authentication, HTTP 503 with Retry-After, HTTP 403, and successful recovery, including unaffected neighboring panels. "Healthy" describes top-level browser navigation only; it is not a dashboard data-freshness guarantee. No API polling, WebSocket inspection, or synthetic dashboard health probes are included in this phase. Hosted Windows CI and physical operator review are pending.
+
 # Development checkpoint
 
 Branch `develop/desktop-mvp` tracks draft [PR #1](https://github.com/nabilrn/dynamic-desktop-console/pull/1). Initial commit `9d8492a` contained only the PRD. Code, tests, evidence and packaging are maintained on the development branch. The next acceptance work is in TASKS.md.

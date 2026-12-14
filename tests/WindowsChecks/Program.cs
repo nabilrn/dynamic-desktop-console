@@ -458,7 +458,9 @@ static class Program
                 };
                 first.Go("http://127.0.0.1:8765/blocked-test");
                 await Until(() => first.State == "Navigation Failed");
-                Check(wall.At(1)?.State == "Loaded", "HTTP denial stays within affected panel");
+                Check(first.Health == "Failed" && first.LastHttpStatus == 403,
+                    "HTTP denial is reported as failed with its response code");
+                Check(wall.At(1)?.Health == "Healthy", "HTTP denial stays within affected panel");
                 var tlsDecision =
                     new TaskCompletionSource<CoreWebView2ServerCertificateErrorAction>(
                         TaskCreationOptions.RunContinuationsAsynchronously

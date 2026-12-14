@@ -380,6 +380,15 @@ public partial class Controller : Window
         Status();
     }
 
+    static System.Windows.Media.Brush HealthBrush(string health) => health switch
+    {
+        "Healthy" => System.Windows.Media.Brushes.SeaGreen,
+        "Loading" => SystemColors.HotTrackBrush,
+        "Retrying" or "Auth Required" => System.Windows.Media.Brushes.DarkOrange,
+        "Failed" => System.Windows.Media.Brushes.IndianRed,
+        _ => SystemColors.GrayTextBrush,
+    };
+
     void Status()
     {
         for (int i = 0; i < Preview.Children.Count; i++)
@@ -387,10 +396,46 @@ public partial class Controller : Window
             var t = wall?.At(i);
             var p = profile.Panels.FirstOrDefault(x => x.Slot == i);
             var btn = (Button)Preview.Children[i];
-            btn.Content =
-                $"{i + 1}  {p?.Name ?? "Empty"}\n{(t?.Auth == true ? "Authentication required" : t?.State ?? (p == null ? "" : "Ready"))}";
+            string health = t?.Health ?? (p == null ? "Empty" : "Configured");
+            var content = new StackPanel { Margin = new Thickness(0, 1, 0, 1) };
+            var heading = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            heading.Children.Add(new Border
+            {
+                Width = 7,
+                Height = 7,
+                CornerRadius = new CornerRadius(4),
+                Background = HealthBrush(health),
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            heading.Children.Add(new TextBlock
+            {
+                Text = $"{i + 1}  {p?.Name ?? "Empty"}",
+                FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
             if (p != null)
-                btn.Content += $" · {p.Zoom * 100:0.#}%";
+                heading.Children.Add(new TextBlock
+                {
+                    Text = $"  {p.Zoom * 100:0.#}%",
+                    FontSize = 10,
+                    Foreground = SystemColors.GrayTextBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            content.Children.Add(heading);
+            content.Children.Add(new TextBlock
+            {
+                Text = health + (t?.LastHttpStatus is int code ? $" · HTTP {code}" : ""),
+                FontSize = 11,
+                Foreground = SystemColors.GrayTextBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            btn.Content = content;
+            btn.ToolTip = t == null
+                ? p?.StartupUrl
+                : $"{t.CurrentAddress ?? p?.StartupUrl}\nHealth: {t.Health}\nLast HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"}";
+            btn.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
+                $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int status ? $"HTTP {status}" : "no HTTP status")}");
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
         }
         PanelStatus.ToolTip = Tile?.CurrentAddress;
@@ -398,7 +443,9 @@ public partial class Controller : Window
             $"{(Model?.Clean == false ? "Normal" : "Segment fullscreen")} · {(wall?.FocusSlot == slot ? "Display focus" : "Grid")}"
             + (
                 Tile is { } t1
-                    ? $" · {t1.State} · last successful navigation {t1.LastSuccess?.ToLocalTime().ToString("T") ?? "—"}"
+                    ? $" · {t1.Health}"
+                        + (t1.LastHttpStatus is int status ? $" · HTTP {status}" : "")
+                        + $" · last successful navigation {t1.LastSuccess?.ToLocalTime().ToString("T") ?? "—"}"
                     : ""
             );
     }

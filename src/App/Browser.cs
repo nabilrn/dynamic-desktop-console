@@ -369,11 +369,22 @@ internal sealed class BrowserTile : IDisposable
     public NetworkTrace? Trace { get; set; }
     bool dead;
     bool hideUntilLoaded;
+    bool retryNavigation;
     public bool Auth { get; private set; }
     public bool WebsiteFullscreen { get; private set; }
     public string? CurrentAddress { get; private set; }
     public string State { get; private set; } = "Initializing";
     public DateTime? LastSuccess { get; private set; }
+    public int? LastHttpStatus { get; private set; }
+    public bool RetryPending => scheduledGet != null || retryNavigation;
+    public string Health => Auth ? "Auth Required" : RetryPending ? "Retrying" : State switch
+    {
+        "Loaded" => "Healthy",
+        "Initializing" or "Loading" or "Recovering" => "Loading",
+        "Navigation Failed" or "Crashed" => "Failed",
+        "Stopped" => "Stopped",
+        _ => State,
+    };
     public CoreWebView2? Core => dead ? null : view.CoreWebView2;
 
     public BrowserTile(
@@ -491,7 +502,7 @@ internal sealed class BrowserTile : IDisposable
                             ? e.Uri
                             : null;
                     requestedGet = null;
-                    Set("Loading");
+                    Set(retryNavigation ? "Retrying" : "Loading");
                 };
                 core.WebResourceResponseReceived += (_, e) =>
                 {
@@ -532,6 +543,8 @@ internal sealed class BrowserTile : IDisposable
                     );
                     if (dead || currentNavigation != e.NavigationId)
                         return;
+                    LastHttpStatus = e.HttpStatusCode > 0 ? e.HttpStatusCode : null;
+                    retryNavigation = false;
                     if (
                         stoppedNavigation == e.NavigationId
                         && !e.IsSuccess
@@ -584,6 +597,7 @@ internal sealed class BrowserTile : IDisposable
                                 if (retryAfter > due)
                                     due = retryAfter;
                                 Diagnostics.Write("retry", $"{Model.Id} {retries.Attempts}");
+                                changed();
                             }
                         }
                     }
@@ -641,8 +655,8 @@ internal sealed class BrowserTile : IDisposable
         if (scheduledGet != null && DateTime.UtcNow >= due)
         {
             var url = scheduledGet;
-            Set("Recovering");
-            Go(url);
+            Set("Retrying");
+            Go(url, retry: true);
         }
         else if (
             Model.RefreshSeconds >= 60
@@ -662,6 +676,11 @@ internal sealed class BrowserTile : IDisposable
     {
         if (dead)
             return;
+        if (state == "Crashed")
+        {
+            retryNavigation = false;
+            scheduledGet = null;
+        }
         State = state;
         if (state is "Crashed" or "Navigation Failed")
             hideUntilLoaded = true;
@@ -695,10 +714,11 @@ internal sealed class BrowserTile : IDisposable
         changed();
     }
 
-    public void Go(string url)
+    public void Go(string url, bool retry = false)
     {
         if (Core == null || !Urls.Web(url))
             return;
+        retryNavigation = retry;
         scheduledGet = null;
         requestedGet = url;
         Core.Navigate(url);
@@ -706,6 +726,7 @@ internal sealed class BrowserTile : IDisposable
 
     public void Reload()
     {
+        retryNavigation = false;
         retries.Reset();
         scheduledGet = null;
         if (State is "Navigation Failed" or "Crashed")
@@ -716,6 +737,7 @@ internal sealed class BrowserTile : IDisposable
 
     public void Stop()
     {
+        retryNavigation = false;
         scheduledGet = null;
         knownGet = null;
         explicitCertificateTarget = null;
