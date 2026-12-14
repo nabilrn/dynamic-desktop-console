@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Product | Dynamic Desktop Console (DDC) |
-| Version | 0.1.0 |
+| Version | 0.1.1 |
 | Status | Draft — implementation baseline |
 | Date | 2026-12-08 |
 | Platform | Windows desktop |
@@ -113,7 +113,7 @@ The preview is a schematic grid with panel labels and status, not a second live 
 - One borderless native top-level window occupies the selected monitor's full pixel bounds, including the normal taskbar region where Windows permits.
 - No toolbar, title bar, address bar, branding, persistent overlays or grid controls in clean wall mode.
 - Default gap = 0 physical pixels; optional configured gap may be added later. Empty cells show a neutral local placeholder.
-- Each occupied region contains one live top-level WebView2 control. Its content reflows naturally using the actual viewport; no screenshot tiling or iframe wrapping.
+- Each occupied region contains one live top-level WebView2 control. Virtual Desktop is the default. Each independent browser presents a fixed logical desktop, fitted uniformly inside the physical tile. Native Viewport is an explicit per-panel option that reflows to tile size.
 - Normal-mode navigation chrome is optional per panel and never required for the clean wall. Operator navigation is available from the controller; editing/login can be performed directly in the actual panel.
 - Errors use a concise local error surface within the affected region; detailed information remains in the controller.
 
@@ -146,7 +146,8 @@ For a zero-gap uniform grid of C columns and R rows:
 - Tile x boundaries = floor(i × displayWidth / C), i = 0..C.
 - Tile y boundaries = floor(j × displayHeight / R), j = 0..R.
 - Tile bounds are consecutive boundary pairs, offset by the target monitor origin.
-- Browser CSS viewport is influenced by Windows DPI, browser zoom and website responsive rules; do not describe physical pixels as guaranteed CSS pixels.
+- The physical grid and the browser desktop have separate coordinate spaces. At 100% browser zoom Virtual Desktop exposes the configured CSS viewport and screen dimensions and DPR 1. Support 1280×720, 1920×1080 (default), 2560×1440 and custom dimensions. Preserve the desktop and its media queries across layout, focus, and monitor DPI changes. Center the complete desktop with aspect-preserving fit, optionally cap upscaling. Keep operator zoom independent of fit. Use the live browser input path and preserve fullscreen, sign-in and popup policy. Native Viewport uses normal WebView2 sizing and Windows DPI.
+- For acceptance, a 4K 2×2 wall fits four Full HD desktops at 1:1, and a Full HD 2×2 wall fits those same desktops at 1:2. A 3×3 grid changes scale without changing logical resolution. Test screen/viewport metrics, media queries, native pointer coordinates and 100%, 125%, 150%, 200% Windows scaling. Record physical display evidence separately.
 
 Suggest, rather than force, layouts using resolution, reported/manual diagonal and user preference. For a uniform square grid on a 16:9 screen, tile diagonal is approximately display diagonal divided by the grid dimension.
 

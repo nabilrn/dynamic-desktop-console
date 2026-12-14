@@ -1,0 +1,105 @@
+name: Windows build and verification
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore locked dependencies
+        run: dotnet restore DynamicDesktopConsole.slnx --locked-mode
+      - name: Build Release x64
+        run: dotnet build DynamicDesktopConsole.slnx -c Release --no-restore
+      - name: Verify core contracts
+        run: dotnet run --project tests/CoreChecks -c Release --no-build
+      - name: Publish portable Windows package
+        shell: pwsh
+        run: |
+          dotnet publish src/App -c Release --no-restore --self-contained false -o artifacts/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item README.md artifacts/app/
+          $zip = "artifacts/DynamicDesktopConsole-0.1.4-win-x64.zip"
+          Compress-Archive artifacts/app/* $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DynamicDesktopConsole-0.1.4-win-x64
+          path: |
+            artifacts/*.zip
+            artifacts/*.sha256
+          if-no-files-found: error
+      - name: Prepare per-user installer
+        shell: pwsh
+        run: |
+          if (Test-Path downloads/DynamicDesktopConsole-Setup-x64.exe) {
+            Copy-Item downloads/DynamicDesktopConsole-Setup-x64.exe artifacts/
+          } else {
+            $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+            if (!(Test-Path $compiler)) {
+              choco install nsis --yes --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $payload = (Resolve-Path artifacts/app).Path
+            $output = Join-Path (Resolve-Path artifacts).Path 'DynamicDesktopConsole-Setup-x64.exe'
+            & $compiler "/DPayloadDir=$payload" "/DSetupPath=$output" (Resolve-Path packaging/windows.nsi).Path
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $installer = Get-Item artifacts/DynamicDesktopConsole-Setup-x64.exe
+          Get-FileHash $installer | Format-List
+          $setup = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Installer failed' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: artifacts/DynamicDesktopConsole-Setup-x64.exe
+          archive: false
+          if-no-files-found: error
+      - name: Exercise packaged controller and nine real WebView2 controls
+        shell: pwsh
+        run: |
+          $stderr = Join-Path $env:RUNNER_TEMP fixture-stderr.txt
+          $fixture = Start-Process python -ArgumentList 'tests/fixture/serve.py' -RedirectStandardError $stderr -PassThru
+          try {
+            $ready = $false
+            for ($i=0; $i -lt 20; $i++) {
+              if ($fixture.HasExited) { Get-Content $stderr; throw 'Loopback fixture exited before startup' }
+              try { Invoke-WebRequest http://127.0.0.1:8765/ -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
+            }
+            if (!$ready) { throw 'Loopback fixture failed its readiness check' }
+            $installed = Join-Path $env:LOCALAPPDATA 'Programs/Dynamic Desktop Console/DynamicDesktopConsole.exe'
+            ./tests/Test-Controller.ps1 -Executable (Resolve-Path $installed)
+            dotnet run --project tests/WindowsChecks -c Release --no-build -- --connectivity
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet run --project tests/WindowsChecks -c Release --no-build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            dotnet run --project tests/WindowsChecks -c Release --no-build -- --dpi-matrix
+            exit $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $fixture.Id -ErrorAction SilentlyContinue
+            Get-Content $stderr -Tail 20
+            Get-Content "$env:LOCALAPPDATA/DynamicDesktopConsole/logs/*.jsonl" -Tail 25 -ErrorAction SilentlyContinue
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: DynamicDesktopConsole-0.1.4-win-x64
+          path: retrieved
+      - name: Verify downloaded ZIP and checksum
+        shell: pwsh
+        run: |
+          $zip = Get-Item retrieved/*.zip
+          $expected = ((Get-Content "$($zip.FullName).sha256" -Raw) -split '\s+')[0]
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Package checksum mismatch' }
+          Expand-Archive $zip verified
+          Write-Output "Verified $($zip.Name) SHA-256 $expected"
