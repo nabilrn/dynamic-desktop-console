@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.5 — panel and endpoint health monitoring
+
+- Show per-panel browser navigation health, last HTTP response, and age of the last successful navigation.
+- Add an optional per-panel HTTP GET health endpoint with a configurable 15–3600 second interval (30 seconds by default).
+- Keep endpoint probe status separate from browser navigation status; show response code, latency, and last probe age.
+- Probe requests do not use WebView cookies or default credentials, do not follow redirects, use a five-second timeout, and retain normal TLS validation.
+- Empty endpoint disables probing. Existing schema-v1 profiles remain compatible and default to probing disabled.
+
 ## 0.1.4 — live panel zoom controls
 
 - Add selected-panel minus/plus controls, direct percentage apply (including Enter), reset and per-panel zoom readouts in the controller preview.
