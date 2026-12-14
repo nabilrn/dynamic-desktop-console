@@ -157,6 +157,11 @@ internal static class ConnectivityCheck
                 await Wait(() => tile.State == "Navigation Failed", "transient failure");
                 if (tile.Health != "Retrying" || tile.LastHttpStatus != 503 || !tile.RetryPending)
                     throw new Exception("HTTP 503 retry health was not surfaced");
+                int failCount = fixture.FailRequests;
+                tile.NotifyNetworkChangedForTest();
+                await Task.Delay(1200);
+                if (fixture.FailRequests != failCount || !tile.RetryPending)
+                    throw new Exception("Network event bypassed the origin's Retry-After delay");
                 if (tile.View.Visibility != Visibility.Collapsed)
                     throw new Exception("Failed panel still shows old document");
                 tile.Go(baseUrl + "/slow");
@@ -206,7 +211,9 @@ internal static class ConnectivityCheck
         readonly CancellationTokenSource stop = new();
         public volatile bool ProbeReceivedCredentials;
     public int RecoveryRequests => Volatile.Read(ref recoveryRequests);
+    public int FailRequests => Volatile.Read(ref failRequests);
     int recoveryRequests;
+    int failRequests;
         public string Base => $"http://{Address}:{((IPEndPoint)listener.LocalEndpoint).Port}";
 
         public PrivateFixture()
@@ -297,6 +304,7 @@ internal static class ConnectivityCheck
                     }
                     if (path == "/fail")
                     {
+                        Interlocked.Increment(ref failRequests);
                         status = "503 Service Unavailable";
                         extra = "Retry-After: 60\r\n";
                         body = "";
