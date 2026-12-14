@@ -103,6 +103,8 @@ try
         Height = 960,
         Fit = ViewportFit.ShrinkOnly,
     };
+    p.Panels[0].HealthProbeUrl = "https://example.com/health";
+    p.Panels[0].HealthProbeIntervalSeconds = 45;
     p.Resize(new(3, 3));
     p.Validate();
     p.Resize(new(2, 2));
@@ -119,6 +121,9 @@ try
             },
         "custom viewport roundtrip"
     );
+    Check(p.Panels[0].HealthProbeUrl == "https://example.com/health"
+        && p.Panels[0].HealthProbeIntervalSeconds == 45,
+        "health probe settings roundtrip");
     p.Resize(new(3, 3));
     Check(p.Panels.Single().Slot == 8, "restore slot");
     store.Save(p);
@@ -131,6 +136,13 @@ try
         store.Load(p.Id).Panels.Single().Viewport == new DesktopViewport(),
         "legacy profile defaults to a Full HD virtual desktop"
     );
+    var legacyPanel = legacy["panels"]![0]!.AsObject();
+    legacyPanel.Remove("healthProbeUrl");
+    legacyPanel.Remove("healthProbeIntervalSeconds");
+    File.WriteAllText(file, legacy.ToJsonString());
+    Check(store.Load(p.Id).Panels.Single().HealthProbeUrl == ""
+        && store.Load(p.Id).Panels.Single().HealthProbeIntervalSeconds == 30,
+        "legacy profile defaults to disabled probe with 30-second interval");
     foreach (var bad in new[] { "{", "{\"schemaVersion\":2}", "{}" })
     {
         File.WriteAllText(file, bad);
@@ -142,6 +154,23 @@ try
         catch (Exception ex) when (ex is InvalidDataException or JsonException) { }
         Check(File.ReadAllText(file) == bad, "preserve unreadable file");
     }
+    var probePanel = new Panel { Home = 0, StartupUrl = "https://example.com" };
+    var probeProfile = new Profile { Panels = [probePanel] };
+    probePanel.HealthProbeUrl = "https://example.com/health?token=secret";
+    try
+    {
+        probeProfile.Validate();
+        throw new Exception("sensitive health probe URL accepted");
+    }
+    catch (InvalidDataException) { }
+    probePanel.HealthProbeUrl = "https://example.com/health";
+    probePanel.HealthProbeIntervalSeconds = 5;
+    try
+    {
+        probeProfile.Validate();
+        throw new Exception("short health probe interval accepted");
+    }
+    catch (InvalidDataException) { }
     p.Panels.Add(p.Panels[0]);
     try
     {
