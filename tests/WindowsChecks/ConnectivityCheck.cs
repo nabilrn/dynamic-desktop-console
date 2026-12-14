@@ -181,7 +181,7 @@ internal static class ConnectivityCheck
                 tile.Go(baseUrl + "/recover");
                 await Wait(() => tile.State == "Navigation Failed" && tile.RetryPending,
                     "transient network recovery scheduling " + mode);
-                tile.NotifyNetworkChangedForTest();
+                tile.NotifyNetworkRestored();
                 await Wait(() => tile.State == "Loaded" && !tile.RetryPending,
                     "network event accelerated per-panel retry " + mode);
                 if (fixture.RecoveryRequests - beforeRecovery != 2)
