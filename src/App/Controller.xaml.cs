@@ -21,6 +21,7 @@ public partial class Controller : Window
     Display? Target => Targets.SelectedItem as Display;
     Wall? wall;
     readonly DispatcherTimer displayWatch = new() { Interval = TimeSpan.FromSeconds(2) };
+    readonly DispatcherTimer healthWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     int slot;
     bool binding,
         locked,
@@ -44,10 +45,12 @@ public partial class Controller : Window
         PreviewKeyDown += Shortcut;
         Loaded += (_, _) => Guard(Initialize);
         displayWatch.Tick += (_, _) => Guard(CheckDisplay);
+        healthWatch.Tick += (_, _) => { if (wall != null) Status(); };
         Closed += (_, _) =>
         {
             ready = false;
             displayWatch.Stop();
+            healthWatch.Stop();
             Stop();
             foreach (var w in identifiers.ToArray())
                 w.Close();
@@ -107,6 +110,7 @@ public partial class Controller : Window
                 "Install the Microsoft Edge WebView2 Evergreen Runtime through your IT-approved channel, then restart."
             );
         displayWatch.Start();
+        healthWatch.Start();
         if (profile.AutoStart && Target is { Primary: false, Unique: true })
             Start();
     }
@@ -389,6 +393,22 @@ public partial class Controller : Window
         _ => SystemColors.GrayTextBrush,
     };
 
+    static string SuccessAge(DateTime? timestamp)
+    {
+        if (timestamp == null)
+            return "—";
+        var elapsed = DateTime.UtcNow - DateTime.SpecifyKind(timestamp.Value, DateTimeKind.Utc);
+        if (elapsed < TimeSpan.Zero)
+            elapsed = TimeSpan.Zero;
+        if (elapsed.TotalDays >= 1)
+            return $"{(int)elapsed.TotalDays}d ago";
+        if (elapsed.TotalHours >= 1)
+            return $"{(int)elapsed.TotalHours}h ago";
+        if (elapsed.TotalMinutes >= 1)
+            return $"{(int)elapsed.TotalMinutes}m ago";
+        return $"{Math.Max(0, (int)elapsed.TotalSeconds)}s ago";
+    }
+
     void Status()
     {
         for (int i = 0; i < Preview.Children.Count; i++)
@@ -425,7 +445,8 @@ public partial class Controller : Window
             content.Children.Add(heading);
             content.Children.Add(new TextBlock
             {
-                Text = health + (t?.LastHttpStatus is int code ? $" · HTTP {code}" : ""),
+                Text = health + (t?.LastHttpStatus is int code ? $" · HTTP {code}" : "")
+                    + (t != null ? $" · {SuccessAge(t.LastSuccess)}" : ""),
                 FontSize = 11,
                 Foreground = SystemColors.GrayTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -433,7 +454,7 @@ public partial class Controller : Window
             btn.Content = content;
             btn.ToolTip = t == null
                 ? p?.StartupUrl
-                : $"{t.CurrentAddress ?? p?.StartupUrl}\nHealth: {t.Health}\nLast HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"}";
+                : $"{t.CurrentAddress ?? p?.StartupUrl}\nNavigation health: {t.Health}\nLast top-level HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"} ({SuccessAge(t.LastSuccess)})\nDashboard data freshness: not measured";
             btn.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
                 $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}");
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
@@ -445,7 +466,7 @@ public partial class Controller : Window
                 Tile is { } t1
                     ? $" · {t1.Health}"
                         + (t1.LastHttpStatus is int selectedHttpCode ? $" · HTTP {selectedHttpCode}" : "")
-                        + $" · last successful navigation {t1.LastSuccess?.ToLocalTime().ToString("T") ?? "—"}"
+                        + $" · last success {SuccessAge(t1.LastSuccess)}"
                     : ""
             );
     }
