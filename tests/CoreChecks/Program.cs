@@ -154,7 +154,7 @@ try
         catch (Exception ex) when (ex is InvalidDataException or JsonException) { }
         Check(File.ReadAllText(file) == bad, "preserve unreadable file");
     }
-    var probePanel = new Panel { Home = 0, StartupUrl = "https://example.com" };
+    var probePanel = new Panel { Home = 0, Slot = 0, StartupUrl = "https://example.com" };
     var probeProfile = new Profile { Panels = [probePanel] };
     probePanel.HealthProbeUrl = "https://example.com/health?token=secret";
     try
