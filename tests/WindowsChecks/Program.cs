@@ -30,6 +30,12 @@ static class Program
         {
             try
             {
+                var fixedNow = new DateTime(2026, 12, 14, 7, 0, 0, DateTimeKind.Utc);
+                Check(Controller.SuccessAge(null, fixedNow) == "—", "missing navigation success has no age");
+                Check(Controller.SuccessAge(fixedNow.AddSeconds(-125), fixedNow) == "2m ago", "navigation success age uses elapsed minutes");
+                Check(Controller.SuccessAge(fixedNow.AddHours(-26), fixedNow) == "1d ago", "navigation success age scales to days");
+                Check(Controller.SuccessAge(fixedNow.AddSeconds(10), fixedNow) == "0s ago", "future clock skew is clamped");
+
                 if (args.Contains("--connectivity"))
                     await ConnectivityCheck.Run();
                 else if (args.Contains("--dpi-matrix"))
