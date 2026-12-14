@@ -13,6 +13,8 @@ public sealed class Panel
     public DesktopViewport Viewport { get; set; } = new();
     public bool Clean { get; set; } = true;
     public int RefreshSeconds { get; set; }
+    public string HealthProbeUrl { get; set; } = "";
+    public int HealthProbeIntervalSeconds { get; set; } = 30;
 }
 
 public sealed class Profile
@@ -67,9 +69,11 @@ public sealed class Profile
                 || p.Zoom is < 0.5 or > 2
                 || p.RefreshSeconds < 0
                 || p.RefreshSeconds is > 0 and < 60
+                || p.HealthProbeIntervalSeconds is < 15 or > 3600
+                || (!string.IsNullOrWhiteSpace(p.HealthProbeUrl) && !Urls.Startup(p.HealthProbeUrl))
             )
                 throw new InvalidDataException(
-                    "Invalid panel assignment, startup URL, zoom or refresh interval."
+                    "Invalid panel assignment, startup URL, zoom, refresh interval or health probe settings."
                 );
         }
     }
