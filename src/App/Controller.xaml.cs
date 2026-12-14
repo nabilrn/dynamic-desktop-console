@@ -459,6 +459,17 @@ public partial class Controller : Window
                 $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}");
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
         }
+        var healthOrder = new[] { "Healthy", "Loading", "Retrying", "Auth Required", "Failed", "Stopped", "Configured" };
+        var healthSummary = profile.Panels
+            .Where(p => p.Slot is int panelSlot && panelSlot >= 0 && panelSlot < profile.Layout.Count)
+            .GroupBy(p => wall?.At(p.Slot!.Value)?.Health ?? "Configured")
+            .OrderBy(g => Array.IndexOf(healthOrder, g.Key))
+            .Select(g => $"{g.Count()} {g.Key.ToLowerInvariant()}")
+            .ToArray();
+        WallHealthSummary.Text = healthSummary.Length == 0
+            ? "No panels configured"
+            : string.Join(" · ", healthSummary);
+
         PanelStatus.ToolTip = Tile?.CurrentAddress;
         PanelStatus.Text =
             $"{(Model?.Clean == false ? "Normal" : "Segment fullscreen")} · {(wall?.FocusSlot == slot ? "Display focus" : "Grid")}"
