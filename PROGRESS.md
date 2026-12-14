@@ -1,3 +1,7 @@
+## 0.1.5 Panel health monitoring — phase 2
+
+Added a compact aggregate health summary directly beneath the wall preview. It counts assigned panels by live state (Healthy, Loading, Retrying, Auth Required, Failed, Stopped) and reports Configured when the wall is not running. Empty slots are excluded. The summary uses a polite UI Automation live region and updates through the existing panel status refresh path; it adds no polling loop, network requests, profile fields, or TLS/retry changes. Packaged-controller smoke test asserts that one live fixture panel appears as "1 healthy". Awaiting the new Windows workflow result and physical operator review.
+
 ## 0.1.5 Panel health monitoring — phase 1.1
 
 The controller now shows the age of each panel's last successful top-level navigation and refreshes the elapsed label every second while the wall is active. The selected panel tooltip explicitly labels the HTTP result as top-level navigation and states that dashboard data freshness is not measured. Deterministic Windows checks cover missing timestamps, minute/day formatting, and future-clock skew. This remains navigation health, not API, WebSocket, or dashboard-content monitoring. No TLS, retry, or network policy changes.
