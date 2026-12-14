@@ -116,6 +116,9 @@
                   </Style>
                 </UniformGrid.Resources>
               </UniformGrid>
+              <TextBlock Name="WallHealthSummary" Text="No panels configured"
+                         FontSize="11" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"
+                         Margin="3,6,3,0" AutomationProperties.LiveSetting="Polite" />
             </StackPanel>
           </Border>
           <Border Style="{StaticResource Section}">
