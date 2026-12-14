@@ -702,7 +702,6 @@ internal sealed class BrowserTile : IDisposable
             return;
         probeGeneration++;
         probeCancellation?.Cancel();
-        probeCancellation?.Dispose();
         probeCancellation = null;
         probeRunning = false;
         probeUrl = nextUrl;
@@ -881,7 +880,6 @@ internal sealed class BrowserTile : IDisposable
         life.Cancel();
         probeGeneration++;
         probeCancellation?.Cancel();
-        probeCancellation?.Dispose();
         probeCancellation = null;
         probeClient.Dispose();
         try
