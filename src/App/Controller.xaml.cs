@@ -391,7 +391,7 @@ public partial class Controller : Window
         "Healthy" => System.Windows.Media.Brushes.SeaGreen,
         "Loading" => SystemColors.HotTrackBrush,
         "Retrying" or "Auth Required" => System.Windows.Media.Brushes.DarkOrange,
-        "Failed" => System.Windows.Media.Brushes.IndianRed,
+        "Failed" or "Timeout" or "Unavailable" => System.Windows.Media.Brushes.IndianRed,
         _ => SystemColors.GrayTextBrush,
     };
 
@@ -448,7 +448,8 @@ public partial class Controller : Window
             content.Children.Add(new TextBlock
             {
                 Text = health + (t?.LastHttpStatus is int code ? $" · HTTP {code}" : "")
-                    + (t != null ? $" · {SuccessAge(t.LastSuccess)}" : ""),
+                    + (t != null ? $" · {SuccessAge(t.LastSuccess)}" : "")
+                    + (p?.HealthProbeUrl.Length > 0 ? $" · probe {t?.ProbeHealth ?? "Waiting"}" : ""),
                 FontSize = 11,
                 Foreground = SystemColors.GrayTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -456,9 +457,9 @@ public partial class Controller : Window
             btn.Content = content;
             btn.ToolTip = t == null
                 ? p?.StartupUrl
-                : $"{t.CurrentAddress ?? p?.StartupUrl}\nNavigation health: {t.Health}\nLast top-level HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"} ({SuccessAge(t.LastSuccess)})\nDashboard data freshness: not measured";
+                : $"{t.CurrentAddress ?? p?.StartupUrl}\nNavigation health: {t.Health}\nLast top-level HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"} ({SuccessAge(t.LastSuccess)})\nEndpoint probe: {t.ProbeHealth}; HTTP {t.LastProbeHttpStatus?.ToString() ?? "—"}; {t.LastProbeLatencyMs?.ToString() ?? "—"} ms; {SuccessAge(t.LastProbe)}\nDashboard data freshness: not measured";
             btn.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
-                $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}");
+                $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}; endpoint probe {t?.ProbeHealth ?? "Disabled"}");
             btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
         }
         var healthOrder = new[] { "Healthy", "Loading", "Retrying", "Auth Required", "Failed", "Stopped", "Configured" };
