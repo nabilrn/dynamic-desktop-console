@@ -1,3 +1,7 @@
+## 0.1.5 Panel health monitoring — phase 1.1
+
+The controller now shows the age of each panel's last successful top-level navigation and refreshes the elapsed label every second while the wall is active. The selected panel tooltip explicitly labels the HTTP result as top-level navigation and states that dashboard data freshness is not measured. Deterministic Windows checks cover missing timestamps, minute/day formatting, and future-clock skew. This remains navigation health, not API, WebSocket, or dashboard-content monitoring. No TLS, retry, or network policy changes.
+
 ## 0.1.5 Panel health monitoring — phase 1
 
 The controller preview now shows a compact per-panel health dot and label: Healthy, Loading, Retrying, Auth Required, Failed, or Stopped. It exposes the last completed top-level HTTP response and the selected panel's last successful navigation time. Retry state is derived from the existing bounded GET retry mechanism; no retry policy or TLS behavior changed. Windows fixture checks cover HTTP 200, operator-marked authentication, HTTP 503 with Retry-After, HTTP 403, and successful recovery, including unaffected neighboring panels. "Healthy" describes top-level browser navigation only; it is not a dashboard data-freshness guarantee. No API polling, WebSocket inspection, or synthetic dashboard health probes are included in this phase. Hosted Windows CI and physical operator review are pending.
