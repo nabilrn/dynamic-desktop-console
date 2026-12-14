@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -357,6 +358,18 @@ internal sealed class BrowserTile : IDisposable
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly RetryBudget retries = new();
     readonly CancellationTokenSource life = new();
+    readonly HttpClient probeClient = new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        UseDefaultCredentials = false,
+    }) { Timeout = Timeout.InfiniteTimeSpan };
+    CancellationTokenSource? probeCancellation;
+    string probeUrl = "";
+    int probeInterval = 30;
+    int probeGeneration;
+    bool probeRunning;
+    DateTime probeDue = DateTime.MaxValue;
     DateTime due,
         refreshDue;
     string? scheduledGet,
@@ -376,6 +389,11 @@ internal sealed class BrowserTile : IDisposable
     public string State { get; private set; } = "Initializing";
     public DateTime? LastSuccess { get; private set; }
     public int? LastHttpStatus { get; private set; }
+    public string ProbeHealth { get; private set; } = "Disabled";
+    public DateTime? LastProbe { get; private set; }
+    public int? LastProbeHttpStatus { get; private set; }
+    public long? LastProbeLatencyMs { get; private set; }
+    public string? LastProbeError { get; private set; }
     public bool RetryPending => scheduledGet != null || retryNavigation;
     public string Health => Auth ? "Auth Required" : RetryPending ? "Retrying" : State switch
     {
@@ -650,7 +668,11 @@ internal sealed class BrowserTile : IDisposable
 
     void Tick(object? s, EventArgs e)
     {
-        if (dead || Auth)
+        if (dead)
+            return;
+        if (probeUrl.Length > 0 && !probeRunning && DateTime.UtcNow >= probeDue)
+            _ = ProbeNowAsync();
+        if (Auth)
             return;
         if (scheduledGet != null && DateTime.UtcNow >= due)
         {
@@ -669,6 +691,94 @@ internal sealed class BrowserTile : IDisposable
         {
             ScheduleRefresh();
             Go(knownGet);
+        }
+    }
+
+    void ConfigureProbe()
+    {
+        string nextUrl = Model.HealthProbeUrl?.Trim() ?? "";
+        int nextInterval = Model.HealthProbeIntervalSeconds;
+        if (probeUrl == nextUrl && probeInterval == nextInterval)
+            return;
+        probeGeneration++;
+        probeCancellation?.Cancel();
+        probeCancellation?.Dispose();
+        probeCancellation = null;
+        probeRunning = false;
+        probeUrl = nextUrl;
+        probeInterval = nextInterval;
+        LastProbe = null;
+        LastProbeHttpStatus = null;
+        LastProbeLatencyMs = null;
+        LastProbeError = null;
+        ProbeHealth = probeUrl.Length == 0 ? "Disabled" : "Waiting";
+        probeDue = probeUrl.Length == 0 ? DateTime.MaxValue : DateTime.UtcNow;
+        changed();
+    }
+
+    internal async Task ProbeNowAsync()
+    {
+        if (dead || probeUrl.Length == 0 || probeRunning)
+            return;
+        int generation = probeGeneration;
+        string url = probeUrl;
+        probeRunning = true;
+        ProbeHealth = "Checking";
+        changed();
+        var watch = Stopwatch.StartNew();
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+        cancellation.CancelAfter(TimeSpan.FromSeconds(5));
+        probeCancellation = cancellation;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var response = await probeClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellation.Token
+            );
+            if (dead || generation != probeGeneration)
+                return;
+            LastProbeHttpStatus = (int)response.StatusCode;
+            LastProbe = DateTime.UtcNow;
+            LastProbeLatencyMs = watch.ElapsedMilliseconds;
+            LastProbeError = null;
+            ProbeHealth = response.IsSuccessStatusCode ? "Healthy" : "Failed";
+        }
+        catch (OperationCanceledException)
+        {
+            if (!dead && generation == probeGeneration)
+            {
+                LastProbe = DateTime.UtcNow;
+                LastProbeLatencyMs = watch.ElapsedMilliseconds;
+                LastProbeHttpStatus = null;
+                LastProbeError = "Timeout";
+                ProbeHealth = "Timeout";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!dead && generation == probeGeneration)
+            {
+                LastProbe = DateTime.UtcNow;
+                LastProbeLatencyMs = watch.ElapsedMilliseconds;
+                LastProbeHttpStatus = null;
+                LastProbeError = ex.GetType().Name;
+                ProbeHealth = "Unavailable";
+            }
+        }
+        finally
+        {
+            if (generation == probeGeneration)
+            {
+                probeRunning = false;
+                probeDue = DateTime.UtcNow.AddSeconds(probeInterval);
+                if (ReferenceEquals(probeCancellation, cancellation))
+                    probeCancellation = null;
+                if (!dead)
+                    changed();
+            }
+            cancellation.Dispose();
         }
     }
 
@@ -699,6 +809,7 @@ internal sealed class BrowserTile : IDisposable
     {
         if (dead)
             return;
+        ConfigureProbe();
         title.Content = Model.Name;
         chrome.Visibility =
             Model.Clean || WebsiteFullscreen ? Visibility.Collapsed : Visibility.Visible;
@@ -768,6 +879,11 @@ internal sealed class BrowserTile : IDisposable
         requestedGet = null;
         explicitCertificateTarget = null;
         life.Cancel();
+        probeGeneration++;
+        probeCancellation?.Cancel();
+        probeCancellation?.Dispose();
+        probeCancellation = null;
+        probeClient.Dispose();
         try
         {
             Trace?.Add("panel disposed; capture ended");
