@@ -374,6 +374,8 @@ public partial class Controller : Window
         PanelTitle.Text = $"Panel {n + 1}";
         PanelName.Text = Model?.Name ?? "";
         Startup.Text = Model?.StartupUrl ?? "";
+        HealthProbe.Text = Model?.HealthProbeUrl ?? "";
+        HealthProbeInterval.Text = (Model?.HealthProbeIntervalSeconds ?? 30).ToString();
         Zoom.Text = ((Model?.Zoom ?? 1) * 100).ToString("0.#");
         var viewport = Model?.Viewport ?? new();
         RenderingMode.SelectedIndex = (int)viewport.Mode;
@@ -478,6 +480,9 @@ public partial class Controller : Window
                     ? $" · {t1.Health}"
                         + (t1.LastHttpStatus is int selectedHttpCode ? $" · HTTP {selectedHttpCode}" : "")
                         + $" · last success {SuccessAge(t1.LastSuccess)}"
+                        + $" · endpoint probe {t1.ProbeHealth}"
+                        + (t1.LastProbeHttpStatus is int probeCode ? $" HTTP {probeCode}" : "")
+                        + (t1.LastProbeLatencyMs is long probeMs ? $" {probeMs}ms" : "")
                     : ""
             );
     }
@@ -501,6 +506,12 @@ public partial class Controller : Window
                 || interval is > 0 and < 60
             )
                 throw new FormatException("Use 0 for manual reload or 60 seconds or longer.");
+            string probeUrl = HealthProbe.Text.Trim();
+            if (probeUrl.Length > 0 && !Urls.Startup(probeUrl))
+                throw new FormatException("Health probe URL must be HTTP(S) without credentials or token parameters.");
+            if (!int.TryParse(HealthProbeInterval.Text, out int probeInterval)
+                || probeInterval is < 15 or > 3600)
+                throw new FormatException("Health probe interval must be 15–3600 seconds.");
             var dimensions = Resolution.Text.ToLowerInvariant().Replace('×', 'x').Split('x');
             if (
                 dimensions.Length != 2
@@ -525,6 +536,8 @@ public partial class Controller : Window
             p.Viewport = viewport;
             p.Zoom = z / 100;
             p.RefreshSeconds = interval;
+            p.HealthProbeUrl = probeUrl;
+            p.HealthProbeIntervalSeconds = probeInterval;
             if (Model == null)
                 profile.Panels.Add(p);
             wall?.Sync();
