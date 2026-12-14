@@ -169,7 +169,21 @@ internal static class ConnectivityCheck
                     throw new Exception("Recovered panel health metadata is incorrect");
                 if (tile.View.Visibility != Visibility.Visible)
                     throw new Exception("Recovered document remained hidden");
+
+                // A restored network/address event should accelerate only this panel's
+                // already-scheduled transient GET retry, without resetting its retry budget.
+                int beforeRecovery = fixture.RecoveryRequests;
+                tile.Go(baseUrl + "/recover");
+                await Wait(() => tile.State == "Navigation Failed" && tile.RetryPending,
+                    "transient network recovery scheduling " + mode);
+                tile.NotifyNetworkChangedForTest();
+                await Wait(() => tile.State == "Loaded" && !tile.RetryPending,
+                    "network event accelerated per-panel retry " + mode);
+                if (fixture.RecoveryRequests - beforeRecovery != 2)
+                    throw new Exception("Network recovery did not issue exactly one bounded retry");
+
                 Console.WriteLine($"PASS {mode} failed and recovering panel hides stale content until successful navigation");
+                Console.WriteLine($"PASS {mode} network restoration accelerates only the affected panel's scheduled retry");
                 tile.Go(baseUrl + "/empty");
                 await Task.Delay(900);
                 Console.WriteLine($"HTTP 204 observation: mode={mode} state={tile.State}");
@@ -191,6 +205,8 @@ internal static class ConnectivityCheck
         readonly TcpListener listener;
         readonly CancellationTokenSource stop = new();
         public volatile bool ProbeReceivedCredentials;
+    public int RecoveryRequests => Volatile.Read(ref recoveryRequests);
+    int recoveryRequests;
         public string Base => $"http://{Address}:{((IPEndPoint)listener.LocalEndpoint).Port}";
 
         public PrivateFixture()
@@ -271,6 +287,14 @@ internal static class ConnectivityCheck
                     }
                     if (path.StartsWith("/health-", StringComparison.Ordinal))
                         extra += "Cache-Control: no-store\r\n";
+                    if (path == "/recover")
+                    {
+                        if (Interlocked.Increment(ref recoveryRequests) == 1)
+                        {
+                            status = "503 Service Unavailable";
+                            body = "";
+                        }
+                    }
                     if (path == "/fail")
                     {
                         status = "503 Service Unavailable";
