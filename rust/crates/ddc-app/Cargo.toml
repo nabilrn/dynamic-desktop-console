@@ -1,0 +1,26 @@
+[package]
+name = "ddc-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ddc-rust"
+path = "src/main.rs"
+
+[dependencies]
+ddc-core = { path = "../ddc-core" }
+ddc-win32 = { path = "../ddc-win32" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]

@@ -1,0 +1,11 @@
+[package]
+name = "ddc-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ddc-core = { path = "../ddc-core" }
+ddc-win32 = { path = "../ddc-win32" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

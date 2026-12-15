@@ -1,0 +1,12 @@
+[package]
+name = "ddc-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+url.workspace = true
+rand.workspace = true
+thiserror.workspace = true
