@@ -234,7 +234,7 @@ fn run_micro() -> MicroResult {
     };
     let t1 = Instant::now();
     for i in 0..100_000 {
-        let (w, h) = vp.effective_size(1920.0, 1080.0, true, 50 + (i % 51) as i32);
+        let (w, h) = vp.effective_size(1920.0, 1080.0, true, 50 + (i % 51));
         acc = acc.wrapping_add(w as i64 + h as i64);
     }
     let viewport_100k_ms = t1.elapsed().as_secs_f64() * 1000.0;
@@ -306,10 +306,12 @@ fn start_local_server() -> (u16, Arc<AtomicBool>) {
         while !stop_c.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 1024];
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
                     let _ = stream.read(&mut buf);
                     let _ = stream.write_all(&resp);
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(5));
@@ -396,7 +398,8 @@ fn main() {
     let mut sampler = TelemetrySampler::new_for_current();
     let mut scenarios = Vec::new();
 
-    let plan: Vec<(&str, bool, i32, Option<i32>, i32, i32, GridSize)> = vec![
+    type ScenarioSpec<'a> = (&'a str, bool, i32, Option<i32>, i32, i32, GridSize);
+    let plan: Vec<ScenarioSpec<'_>> = vec![
         ("1. 2x2 Standard 4x4K", false, 100, None, 3840, 2160, GridSize::new(2, 2)),
         ("2. 2x2 High-FPS 4x4K (100%)", true, 100, None, 3840, 2160, GridSize::new(2, 2)),
         ("3. 2x2 Standard 1080p", false, 100, None, 1920, 1080, GridSize::new(2, 2)),

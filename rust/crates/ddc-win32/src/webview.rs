@@ -197,6 +197,7 @@ impl WebViewEnv {
 
         let loaded = Rc::new(Cell::new(false));
         let failed = Rc::new(Cell::new(false));
+        let crashed = Rc::new(Cell::new(false));
         let last_url = Rc::new(RefCell::new(String::new()));
 
         // Enforce strict HTTP/HTTPS URL policy on wall panels
@@ -249,9 +250,11 @@ impl WebViewEnv {
 
         {
             let failed_c = failed.clone();
+            let crashed_c = crashed.clone();
             let mut token = 0i64;
             let proc_failed = ProcessFailedEventHandler::create(Box::new(move |_, _| {
                 failed_c.set(true);
+                crashed_c.set(true);
                 Ok(())
             }));
             unsafe {
@@ -264,10 +267,75 @@ impl WebViewEnv {
             webview,
             loaded,
             failed,
+            crashed,
             suspended: Cell::new(false),
             reduced_motion: Cell::new(false),
             last_url,
         })
+    }
+
+    /// Captures a standby JPEG thumbnail for a URL using a transient offscreen Win32 WebView2 window
+    /// that is destroyed immediately after capture (zero lingering memory).
+    pub fn capture_standby_jpeg(&self, url: &str, zoom: f64) -> Result<Vec<u8>, Win32Error> {
+        use base64::Engine;
+        use windows::core::w;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+
+        if !Urls::web(url) {
+            return Err(Win32Error::WebView2("Invalid preview URL".into()));
+        }
+        let hinst = unsafe { GetModuleHandleW(None)? };
+        let host = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("DDC Preview"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                1280,
+                720,
+                None,
+                None,
+                Some(hinst.into()),
+                None,
+            )?
+        };
+        unsafe {
+            let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
+        }
+
+        let res = (|| -> Result<Vec<u8>, Win32Error> {
+            let tile = self.create_tile(host, false)?;
+            tile.set_bounds(Bounds::new(0, 0, 1280, 720));
+            unsafe {
+                let _ = tile.controller.SetZoomFactor(zoom.clamp(0.5, 2.0));
+                if let Ok(wv19) = tile.webview.cast::<ICoreWebView2_19>() {
+                    let _ = wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                }
+            }
+            tile.navigate(url)?;
+            let ok = pump_until(Duration::from_secs(9), || tile.is_loaded() || tile.is_failed());
+            if !ok || tile.is_failed() {
+                tile.close();
+                return Err(Win32Error::WebView2("Standby preview navigation failed".into()));
+            }
+            pump_for(Duration::from_millis(750));
+            let b64 = tile.capture_jpeg_base64()?;
+            tile.close();
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.as_bytes())
+                .map_err(|e| Win32Error::WebView2(format!("Invalid JPEG base64: {e}")))
+        })();
+
+        unsafe {
+            let _ = DestroyWindow(host);
+        }
+        res
     }
 }
 
@@ -276,6 +344,7 @@ pub struct WebViewTile {
     webview: ICoreWebView2,
     loaded: Rc<Cell<bool>>,
     failed: Rc<Cell<bool>>,
+    crashed: Rc<Cell<bool>>,
     suspended: Cell<bool>,
     reduced_motion: Cell<bool>,
     last_url: Rc<RefCell<String>>,
@@ -288,6 +357,10 @@ impl WebViewTile {
 
     pub fn is_failed(&self) -> bool {
         self.failed.get()
+    }
+
+    pub fn is_crashed(&self) -> bool {
+        self.crashed.get()
     }
 
     pub fn current_url(&self) -> String {

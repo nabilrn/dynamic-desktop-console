@@ -4,10 +4,14 @@ on:
     branches: [feature/rust-v2, "feature/rust-*"]
     paths:
       - "rust/**"
+      - "packaging/Build-Rust-Msix.ps1"
+      - "packaging/msix/**"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "rust/**"
+      - "packaging/Build-Rust-Msix.ps1"
+      - "packaging/msix/**"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
 concurrency:
@@ -18,7 +22,7 @@ permissions:
 jobs:
   rust-windows:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: rust
@@ -29,26 +33,54 @@ jobs:
         run: |
           rustc --version
           cargo --version
+          cargo clippy --version
+      - name: Strict clippy lint (zero warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run unit tests (ddc-core 7,000+ geometry & contract checks)
         run: cargo test --workspace -- --nocapture
       - name: Build optimized Release binaries (x86_64-pc-windows-msvc)
         run: cargo build --release --workspace
       - name: Run core microbenchmarks
         run: .\target\release\ddc-bench.exe --micro
-      - name: Package portable Rust v2 artifact
+      - name: Run live E2E Win32 + WebView2 + NativeWall smoke test
         run: |
-          New-Item -ItemType Directory -Force -Path ..\artifacts\rust-v2 | Out-Null
-          Copy-Item target\release\ddc-rust.exe ..\artifacts\rust-v2\
-          Copy-Item target\release\ddc-bench.exe ..\artifacts\rust-v2\
-          $loader = Get-ChildItem target\release -Filter WebView2Loader.dll -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($loader) { Copy-Item $loader.FullName ..\artifacts\rust-v2\ }
-          $zip = "..\artifacts\ddc-rust-v2-win-x64.zip"
-          Compress-Archive -Path ..\artifacts\rust-v2\* -DestinationPath $zip -Force
+          $p = Start-Process -FilePath '.\target\release\ddc-rust.exe' -ArgumentList @('--smoke-test', '--smoke-report', 'smoke-report.json') -Wait -PassThru
+          if (Test-Path smoke-report.json) { Get-Content smoke-report.json }
+          Remove-Item smoke-report.json -Force -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Smoke test failed with exit code $($p.ExitCode)" }
+      - name: Build Microsoft Store MSIX package (Rust v2)
+        working-directory: .
+        env:
+          STORE_PACKAGE_IDENTITY: ${{ vars.STORE_PACKAGE_IDENTITY }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $argsList = @('-OutputDir', 'artifacts')
+          if ($env:STORE_PACKAGE_IDENTITY) { $argsList += @('-PackageIdentity', $env:STORE_PACKAGE_IDENTITY) }
+          if ($env:STORE_PUBLISHER) { $argsList += @('-Publisher', $env:STORE_PUBLISHER) }
+          if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $argsList += @('-PublisherDisplayName', $env:STORE_PUBLISHER_DISPLAY_NAME) }
+          & .\packaging\Build-Rust-Msix.ps1 @argsList
+      - name: Package portable Rust v2 ZIP
+        working-directory: .
+        run: |
+          $cargoToml = Get-Content rust\Cargo.toml -Raw
+          $null = $cargoToml -match '(?m)^version\s*=\s*"([^"]+)"'
+          $ver = $Matches[1].Split('-')[0].Trim()
+          New-Item -ItemType Directory -Force -Path artifacts\rust-v2 | Out-Null
+          Copy-Item rust\target\release\ddc-rust.exe artifacts\rust-v2\DynamicDesktopConsole.exe -Force
+          Copy-Item rust\target\release\ddc-bench.exe artifacts\rust-v2\ -Force
+          Copy-Item README.md artifacts\rust-v2\ -Force
+          $loader = Get-ChildItem rust\target\release -Filter WebView2Loader.dll -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($loader) { Copy-Item $loader.FullName artifacts\rust-v2\ -Force }
+          $zip = "artifacts\DynamicDesktopConsole-$ver-rust-win-x64.zip"
+          Compress-Archive -Path artifacts\rust-v2\* -DestinationPath $zip -Force
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
-          Get-ChildItem ..\artifacts\rust-v2 | Select-Object Name, @{N='KB';E={[math]::Round($_.Length/1KB,1)}}
+          Get-ChildItem artifacts\*.msix, artifacts\*.zip | Select-Object Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ddc-rust-v2-win-x64
+          name: DynamicDesktopConsole-rust-v2-store-msix
           path: |
-            artifacts/ddc-rust-v2-win-x64.zip
-            artifacts/ddc-rust-v2-win-x64.zip.sha256
+            artifacts/DynamicDesktopConsole-*-win-x64.msix
+            artifacts/DynamicDesktopConsole-*-win-x64.msix.sha256
+            artifacts/DynamicDesktopConsole-*-rust-win-x64.zip
+            artifacts/DynamicDesktopConsole-*-rust-win-x64.zip.sha256

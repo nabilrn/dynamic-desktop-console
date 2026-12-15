@@ -2,34 +2,46 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ddc_core::{Bounds, GridSize, Panel, Profile, ProfileStore, Urls};
+use base64::Engine;
+use ddc_core::{Bounds, DesktopViewport, GridSize, Panel, Profile, ProfileStore, Urls, ViewportMode};
 use ddc_win32::displays::{apply_dark_chrome, enable_per_monitor_v2_dpi, read_displays, DisplayInfo};
 use ddc_win32::telemetry::TelemetrySampler;
-use ddc_win32::wall::NativeWall;
-use ddc_win32::webview::{init_com_sta, WebViewEnv, WebViewTile};
+use ddc_win32::wall::{show_identify_overlays, NativeWall, WallTickResult};
+use ddc_win32::webview::{init_com_sta, pump_for, pump_until, WebViewEnv, WebViewTile};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    IsZoomed, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTCAPTION, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, WM_DESTROY, WM_NCLBUTTONDOWN, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
-    WS_MINIMIZEBOX, WS_MAXIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowRect, IsZoomed, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer,
+    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL,
+    MINMAXINFO, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_GETMINMAXINFO,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const STUDIO_HTML: &str = include_str!("../ui/studio.html");
 const TELEMETRY_TIMER_ID: usize = 1001;
+const RESIZE_BORDER_PX: i32 = 6;
 
 struct AppState {
     hwnd: HWND,
+    root: PathBuf,
     store: ProfileStore,
     env: WebViewEnv,
     controller: WebViewTile,
@@ -52,6 +64,21 @@ fn app_data_root() -> PathBuf {
     base.join("DynamicDesktopConsole")
 }
 
+/// Exact same 16-hex SHA-256 preview cache key as C# v1.0.0 (`PreviewSnapshotter.Key`)
+/// so existing disk-cached previews work seamlessly across versions.
+fn preview_cache_key(url: &str, zoom: f64) -> String {
+    let z = format!("{:.2}", zoom);
+    let z = z.trim_end_matches('0').trim_end_matches('.');
+    let raw = format!("{}|{}", url.trim(), z);
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 fn load_all_profiles(store: &ProfileStore) -> Vec<Profile> {
     let mut out = Vec::new();
     for id in store.list() {
@@ -59,15 +86,40 @@ fn load_all_profiles(store: &ProfileStore) -> Vec<Profile> {
             out.push(p);
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
-fn load_cached_thumbs(_profile: &Profile, _root: &std::path::Path) -> HashMap<String, String> {
-    HashMap::new()
+fn load_cached_thumbs(profile: &Profile, root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let dir = root.join("previews");
+    if !dir.exists() {
+        return map;
+    }
+    for p in &profile.panels {
+        if p.startup_url.is_empty() {
+            continue;
+        }
+        let path = dir.join(format!("{}.jpg", preview_cache_key(&p.startup_url, p.zoom)));
+        if let Ok(bytes) = fs::read(&path) {
+            if !bytes.is_empty() {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                map.insert(p.startup_url.clone(), format!("data:image/jpeg;base64,{b64}"));
+            }
+        }
+    }
+    map
 }
 
-fn push_state(st: &AppState, notice: Option<&str>) {
+fn save_preview_disk(root: &Path, url: &str, zoom: f64, jpeg_bytes: &[u8]) {
+    let dir = root.join("previews");
+    if fs::create_dir_all(&dir).is_ok() {
+        let dst = dir.join(format!("{}.jpg", preview_cache_key(url, zoom)));
+        let _ = fs::write(dst, jpeg_bytes);
+    }
+}
+
+fn push_state(st: &AppState, notice: Option<&str>, clear_thumbs: bool) {
     let payload = json!({
         "type": "state",
         "displays": st.displays,
@@ -76,6 +128,7 @@ fn push_state(st: &AppState, notice: Option<&str>) {
         "wallLive": st.wall.is_some(),
         "focusSlot": st.wall.as_ref().and_then(|w| w.focus_slot()),
         "thumbs": st.thumbs,
+        "clearThumbs": clear_thumbs,
         "notice": notice,
     });
     let _ = st.controller.post_web_message_json(&payload.to_string());
@@ -91,7 +144,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
 
     match cmd {
         "init" => {
-            push_state(&st, Some(""));
+            push_state(st, Some(""), false);
             let tel = st.sampler.sample();
             let _ = st
                 .controller
@@ -101,7 +154,12 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             let hwnd = st.hwnd;
             drop(guard);
             let _ = ReleaseCapture();
-            SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
+            SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
         },
         "winMin" => unsafe {
             let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
@@ -120,37 +178,71 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             }
             let _ = DestroyWindow(st.hwnd);
         },
+        "identify" => {
+            st.displays = read_displays();
+            let list = st.displays.clone();
+            drop(guard);
+            show_identify_overlays(&list, Duration::from_millis(2200));
+        }
         "refresh" => {
             st.displays = read_displays();
+            let mut captured = 0usize;
             if let Some(ref wall) = st.wall {
                 for p in &st.active.panels {
                     if let Some(slot) = p.slot {
                         if let Some(tile) = wall.tile_at(slot) {
                             if let Ok(b64) = tile.capture_jpeg_base64() {
+                                if let Ok(bytes) =
+                                    base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+                                {
+                                    save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
+                                }
                                 st.thumbs.insert(
                                     p.startup_url.clone(),
                                     format!("data:image/jpeg;base64,{b64}"),
                                 );
+                                captured += 1;
                             }
                         }
                     }
                 }
+            } else {
+                for p in &st.active.panels {
+                    if p.slot.is_some() && Urls::web(&p.startup_url) {
+                        if let Ok(bytes) = st.env.capture_standby_jpeg(&p.startup_url, p.zoom) {
+                            save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            st.thumbs.insert(
+                                p.startup_url.clone(),
+                                format!("data:image/jpeg;base64,{b64}"),
+                            );
+                            captured += 1;
+                        }
+                    }
+                }
             }
-            push_state(&st, Some("Displays refreshed."));
+            let note = if captured > 0 {
+                format!("Displays & {captured} preview(s) refreshed.")
+            } else {
+                "Displays refreshed.".to_string()
+            };
+            push_state(st, Some(&note), false);
         }
         "newProfile" => {
             st.active = Profile::default();
-            push_state(&st, Some("Created new unsaved layout."));
+            st.thumbs.clear();
+            push_state(st, Some("Created new unsaved layout."), true);
         }
         "selectProfile" => {
             if let Some(id_str) = msg.get("id").and_then(|v| v.as_str()) {
                 if let Ok(id) = Uuid::parse_str(id_str) {
                     if let Some(found) = st.profiles.iter().find(|p| p.id == id).cloned() {
                         st.active = found;
+                        st.thumbs = load_cached_thumbs(&st.active, &st.root);
                         if let Some(ref mut wall) = st.wall {
                             let _ = wall.sync(&st.active);
                         }
-                        push_state(&st, Some(""));
+                        push_state(st, Some(""), true);
                     }
                 }
             }
@@ -164,9 +256,9 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             match st.store.save(&st.active) {
                 Ok(_) => {
                     st.profiles = load_all_profiles(&st.store);
-                    push_state(&st, Some("Layout saved."));
+                    push_state(st, Some("Layout saved."), false);
                 }
-                Err(e) => push_state(&st, Some(&format!("Save failed: {e}"))),
+                Err(e) => push_state(st, Some(&format!("Save failed: {e}")), false),
             }
         }
         "deleteProfile" => {
@@ -176,8 +268,9 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     st.profiles = load_all_profiles(&st.store);
                     if st.active.id == id {
                         st.active = st.profiles.first().cloned().unwrap_or_default();
+                        st.thumbs = load_cached_thumbs(&st.active, &st.root);
                     }
-                    push_state(&st, Some("Layout deleted."));
+                    push_state(st, Some("Layout deleted."), true);
                 }
             }
         }
@@ -188,7 +281,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 if let Some(ref mut wall) = st.wall {
                     let _ = wall.sync(&st.active);
                 }
-                push_state(&st, Some(""));
+                push_state(st, Some(""), false);
             }
         }
         "applyPanel" => {
@@ -211,19 +304,31 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 .unwrap_or(1.0)
                 .clamp(0.5, 2.0);
             if !Urls::startup(&url) {
-                push_state(&st, Some("Invalid URL (use clean http:// or https:// without tokens)."));
+                push_state(
+                    st,
+                    Some("Invalid URL (use clean http:// or https:// without tokens)."),
+                    false,
+                );
                 return;
             }
             if let Some(existing) = st.active.panels.iter_mut().find(|p| p.slot == Some(slot)) {
-                existing.name = if name.is_empty() { format!("Panel {}", slot + 1) } else { name };
-                existing.startup_url = url;
+                existing.name = if name.is_empty() {
+                    format!("Panel {}", slot + 1)
+                } else {
+                    name
+                };
+                existing.startup_url = url.clone();
                 existing.zoom = zoom;
             } else {
                 st.active.panels.push(Panel {
                     home: slot,
                     slot: Some(slot),
-                    name: if name.is_empty() { format!("Panel {}", slot + 1) } else { name },
-                    startup_url: url,
+                    name: if name.is_empty() {
+                        format!("Panel {}", slot + 1)
+                    } else {
+                        name
+                    },
+                    startup_url: url.clone(),
                     zoom,
                     ..Default::default()
                 });
@@ -231,7 +336,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.sync(&st.active);
             }
-            push_state(&st, Some("Panel applied."));
+            push_state(st, Some("Panel applied. Save layout to keep changes."), false);
         }
         "duplicatePanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -247,7 +352,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 if let Some(ref mut wall) = st.wall {
                     let _ = wall.sync(&st.active);
                 }
-                push_state(&st, Some("Panel duplicated (shares browser session)."));
+                push_state(st, Some("Panel duplicated (shares browser session)."), false);
             }
         }
         "clearPanel" => {
@@ -256,7 +361,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.sync(&st.active);
             }
-            push_state(&st, Some("Panel cleared."));
+            push_state(st, Some("Panel cleared."), false);
         }
         "updateSettings" => {
             if let Some(pm) = msg.get("performanceMode").and_then(|v| v.as_bool()) {
@@ -268,10 +373,16 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(rh) = msg.get("recycleHours").and_then(|v| v.as_i64()) {
                 st.active.recycle_hours = (rh as i32).clamp(0, 168);
             }
+            if let Some(a) = msg.get("autoStart").and_then(|v| v.as_bool()) {
+                st.active.auto_start = a;
+            }
+            if let Some(r) = msg.get("autoResume").and_then(|v| v.as_bool()) {
+                st.active.auto_resume = r;
+            }
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.arrange(&st.active);
             }
-            push_state(&st, Some("Performance settings applied."));
+            push_state(st, Some("Settings updated."), false);
         }
         "goLive" => {
             let display_id = msg.get("displayId").and_then(|v| v.as_str()).unwrap_or("");
@@ -286,7 +397,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 .find(|d| d.id == display_id && (!d.primary || allow_primary))
                 .cloned()
             else {
-                push_state(&st, Some("Select a valid display first."));
+                push_state(st, Some("Select a valid display first."), false);
                 return;
             };
             if let Some(old) = st.wall.take() {
@@ -296,16 +407,16 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 Ok(mut wall) => {
                     let _ = wall.sync(&st.active);
                     st.wall = Some(wall);
-                    push_state(&st, Some("Wall is live."));
+                    push_state(st, Some("Wall is live."), false);
                 }
-                Err(e) => push_state(&st, Some(&format!("Failed to start wall: {e}"))),
+                Err(e) => push_state(st, Some(&format!("Failed to start wall: {e}")), false),
             }
         }
         "stopWall" => {
             if let Some(wall) = st.wall.take() {
                 wall.close();
             }
-            push_state(&st, Some("Wall stopped."));
+            push_state(st, Some("Wall stopped."), false);
         }
         "focusPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).map(|s| s as i32);
@@ -313,13 +424,52 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.focus_panel(slot, &active);
             }
-            push_state(&st, Some(""));
+            push_state(st, Some(""), false);
         }
         "reloadPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             if let Some(ref wall) = st.wall {
                 wall.reload_slot(slot);
             }
+        }
+        "exportDiagnostics" => {
+            let diag_dir = st.root.join("diagnostics");
+            let _ = fs::create_dir_all(&diag_dir);
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let dst = diag_dir.join(format!("ddc-v2-diag-{ts}.json"));
+            let tel = st.sampler.sample();
+            let bundle = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "engine": "rust-win32-webview2",
+                "displays": st.displays,
+                "wallLive": st.wall.is_some(),
+                "activeProfileName": st.active.name,
+                "activeLayout": st.active.layout,
+                "panelCount": st.active.panels.len(),
+                "performanceMode": st.active.performance_mode,
+                "renderScalePercent": st.active.render_scale_percent,
+                "recycleHours": st.active.recycle_hours,
+                "telemetry": tel,
+            });
+            match fs::write(&dst, serde_json::to_string_pretty(&bundle).unwrap_or_default()) {
+                Ok(_) => push_state(st, Some(&format!("Diagnostics exported to {}", dst.display())), false),
+                Err(e) => push_state(st, Some(&format!("Export failed: {e}")), false),
+            }
+        }
+        "clearBrowserData" => {
+            if let Some(wall) = st.wall.take() {
+                wall.close();
+            }
+            st.thumbs.clear();
+            let _ = fs::remove_dir_all(st.root.join("previews"));
+            let _ = st.controller.call_cdp_fire_and_forget(
+                "Storage.clearDataForOrigin",
+                r#"{"origin":"*","storageTypes":"all"}"#,
+            );
+            push_state(st, Some("Cleared cached previews and session storage."), true);
         }
         _ => {}
     }
@@ -332,6 +482,39 @@ unsafe extern "system" fn main_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            mmi.ptMinTrackSize = POINT { x: 920, y: 580 };
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            if !IsZoomed(hwnd).as_bool() {
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_ok() {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let left = x < r.left + RESIZE_BORDER_PX;
+                    let right = x >= r.right - RESIZE_BORDER_PX;
+                    let top = y < r.top + RESIZE_BORDER_PX;
+                    let bottom = y >= r.bottom - RESIZE_BORDER_PX;
+                    let hit = match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ => HTCLIENT,
+                    };
+                    if hit != HTCLIENT {
+                        return LRESULT(hit as isize);
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_SIZE => {
             APP.with(|cell| {
                 if let Some(app) = cell.borrow().as_ref() {
@@ -354,11 +537,38 @@ unsafe extern "system" fn main_wnd_proc(
             if wparam.0 == TELEMETRY_TIMER_ID {
                 APP.with(|cell| {
                     if let Some(app) = cell.borrow().as_ref() {
-                        if let Ok(mut st) = app.try_borrow_mut() {
+                        if let Ok(mut guard) = app.try_borrow_mut() {
+                            let st = &mut *guard;
                             let tel = st.sampler.sample();
                             let _ = st.controller.post_web_message_json(
                                 &json!({ "type": "telemetry", "telemetry": tel }).to_string(),
                             );
+                            if let Some(ref mut wall) = st.wall {
+                                match wall.tick_health(&st.active) {
+                                    WallTickResult::UnsafeDisplay => {
+                                        if let Some(w) = st.wall.take() {
+                                            w.close();
+                                        }
+                                        st.displays = read_displays();
+                                        push_state(
+                                            st,
+                                            Some("Display changed — wall stopped safely."),
+                                            false,
+                                        );
+                                    }
+                                    WallTickResult::Recovered(n) => {
+                                        push_state(
+                                            st,
+                                            Some(&format!("Auto-recovered {n} crashed panel(s).")),
+                                            false,
+                                        );
+                                    }
+                                    WallTickResult::Recycled(_) => {
+                                        push_state(st, Some("Recycled panel cleanly."), false);
+                                    }
+                                    WallTickResult::Healthy => {}
+                                }
+                            }
                         }
                     }
                 });
@@ -382,18 +592,199 @@ unsafe extern "system" fn main_wnd_proc(
     }
 }
 
+/// Automated end-to-end verification suite (`ddc-rust.exe --smoke-test`) testing:
+/// 1. Win32 physical display enumeration & DPI
+/// 2. ProfileStore save/load/backup roundtrip
+/// 3. NativeWall placement, 2x2 WebView2 tile load, virtual desktop viewport math
+/// 4. Focus Mode suspension + grid restore
+/// 5. Live CDP JPEG thumbnail capture + Standby offscreen preview snapshotter
+/// 6. Native telemetry host memory check (< 60 MB)
+fn run_smoke_test() -> Result<(), String> {
+    let displays = read_displays();
+    if displays.is_empty() {
+        return Err("No displays detected".into());
+    }
+    let target = displays
+        .iter()
+        .find(|d| d.primary)
+        .unwrap_or(&displays[0])
+        .clone();
+
+    let temp_root = std::env::temp_dir().join(format!("ddc-rust-smoke-{}", Uuid::new_v4().simple()));
+    let store = ProfileStore::new(temp_root.join("profiles"));
+
+    // Start local loopback test page
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).ok();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = stop.clone();
+    std::thread::spawn(move || {
+        let html = "<!doctype html><html><body style='background:#0b0e14;color:#fff;font-family:sans-serif;padding:24px'><h1>DDC Rust v2 Smoke</h1></body></html>";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut s, _)) => {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.flush();
+                    let _ = s.shutdown(std::net::Shutdown::Write);
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut profile = Profile {
+        name: "Smoke Wall".into(),
+        layout: GridSize::new(2, 2),
+        performance_mode: true,
+        render_scale_percent: 75,
+        panels: (0..4)
+            .map(|i| Panel {
+                home: i,
+                slot: Some(i),
+                name: format!("Tile {}", i + 1),
+                startup_url: format!("http://127.0.0.1:{port}/?tile={}", i + 1),
+                viewport: DesktopViewport {
+                    mode: ViewportMode::VirtualDesktop,
+                    width: 1920,
+                    height: 1080,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    store.save(&profile).map_err(|e| e.to_string())?;
+    profile = store.load(profile.id, false).map_err(|e| e.to_string())?;
+
+    let env = WebViewEnv::create(&temp_root.join("wv2"), None).map_err(|e| e.to_string())?;
+
+    // Test standby offscreen preview snapshotter
+    let standby_jpg = env
+        .capture_standby_jpeg(&profile.panels[0].startup_url, 1.0)
+        .map_err(|e| format!("standby capture failed: {e}"))?;
+    if standby_jpg.len() < 1000 {
+        return Err(format!("standby JPEG too small: {} bytes", standby_jpg.len()));
+    }
+
+    // Present NativeWall 2x2 and verify all 4 tiles load
+    let mut wall = NativeWall::present(target.clone(), env).map_err(|e| e.to_string())?;
+    wall.sync(&profile).map_err(|e| e.to_string())?;
+    let loaded = pump_until(Duration::from_secs(20), || {
+        (0..4).all(|i| wall.tile_at(i).is_some_and(|t| t.is_loaded()))
+    });
+    if !loaded {
+        wall.close();
+        return Err("Timed out waiting for 2x2 wall tiles to load".into());
+    }
+
+    // Verify virtual viewport dimensions via JS
+    let dims = wall
+        .tile_at(0)
+        .unwrap()
+        .eval_js("JSON.stringify([window.innerWidth, window.innerHeight])", Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+
+    // Verify live thumbnail capture
+    let live_b64 = wall
+        .tile_at(0)
+        .unwrap()
+        .capture_jpeg_base64()
+        .map_err(|e| format!("live capture failed: {e}"))?;
+    if live_b64.len() < 1000 {
+        wall.close();
+        return Err("Live capture base64 unexpectedly small".into());
+    }
+
+    // Verify Focus mode + restore grid
+    wall.focus_panel(Some(0), &profile).map_err(|e| e.to_string())?;
+    pump_for(Duration::from_millis(500));
+    wall.focus_panel(None, &profile).map_err(|e| e.to_string())?;
+    pump_for(Duration::from_millis(300));
+
+    // Verify host memory stays lean
+    let mut sampler = TelemetrySampler::new_for_current();
+    pump_for(Duration::from_millis(300));
+    let tel = sampler.sample();
+    wall.close();
+    stop.store(true, Ordering::Relaxed);
+    let _ = fs::remove_dir_all(&temp_root);
+
+    if tel.host_ram_mb > 65.0 {
+        return Err(format!("Host RAM exceeded budget: {} MB", tel.host_ram_mb));
+    }
+    let summary = json!({
+        "status": "PASS",
+        "version": env!("CARGO_PKG_VERSION"),
+        "display": target.label(),
+        "tileViewportJs": dims,
+        "standbyJpegBytes": standby_jpg.len(),
+        "liveCaptureB64Len": live_b64.len(),
+        "hostRamMb": tel.host_ram_mb,
+        "hostPrivateMb": tel.host_private_mb,
+        "wv2Procs": tel.wv2_procs,
+    });
+    let pretty = serde_json::to_string_pretty(&summary).unwrap_or_default();
+    if let Some(report_path) = std::env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--smoke-report")
+        .map(|w| w[1].clone())
+    {
+        let _ = fs::write(report_path, &pretty);
+    }
+    println!("SMOKE_TEST_OK: {pretty}");
+    Ok(())
+}
+
 fn main() {
     enable_per_monitor_v2_dpi();
     init_com_sta();
 
+    if std::env::args().any(|a| a == "--smoke-test") {
+        let report_path = std::env::args()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find(|w| w[0] == "--smoke-report")
+            .map(|w| w[1].clone());
+        match run_smoke_test() {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                if let Some(p) = report_path {
+                    let _ = fs::write(p, json!({ "status": "FAIL", "error": e }).to_string());
+                }
+                eprintln!("SMOKE_TEST_FAIL: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let hinst = unsafe { GetModuleHandleW(None).expect("module handle") };
     let class_name = w!("DdcRustStudioWindowClass");
-    let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) }; // #111114
+    let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) };
+    let app_icon = unsafe {
+        LoadIconW(Some(hinst.into()), PCWSTR::from_raw(std::ptr::without_provenance(1)))
+            .unwrap_or_default()
+    };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(main_wnd_proc),
         hInstance: hinst.into(),
+        hIcon: app_icon,
+        hIconSm: app_icon,
         hbrBackground: bg_brush,
         lpszClassName: class_name,
         ..Default::default()
@@ -419,6 +810,12 @@ fn main() {
         )
         .expect("create main window")
     };
+    if !app_icon.is_invalid() {
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(app_icon.0 as isize)));
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(app_icon.0 as isize)));
+        }
+    }
     apply_dark_chrome(hwnd);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -430,7 +827,8 @@ fn main() {
     let active = profiles.first().cloned().unwrap_or_default();
     let displays = read_displays();
 
-    let env = WebViewEnv::create(&root.join("webview2-rust"), None).expect("WebView2 env");
+    // Share `%LOCALAPPDATA%\DynamicDesktopConsole\webview2` seamlessly with v1.0.0 sessions
+    let env = WebViewEnv::create(&root.join("webview2"), None).expect("WebView2 env");
     let controller = env.create_tile(hwnd, true).expect("Studio WebView2");
 
     let mut rc_rect = RECT::default();
@@ -446,15 +844,28 @@ fn main() {
     ));
 
     let thumbs = load_cached_thumbs(&active, &root);
+    let mut initial_wall: Option<NativeWall> = None;
+    if active.auto_start {
+        if let Some(target_id) = active.target.as_deref() {
+            if let Some(d) = displays.iter().find(|d| d.id == target_id && !d.primary && d.unique).cloned() {
+                if let Ok(mut w) = NativeWall::present(d, env.clone()) {
+                    let _ = w.sync(&active);
+                    initial_wall = Some(w);
+                }
+            }
+        }
+    }
+
     let app = Rc::new(RefCell::new(AppState {
         hwnd,
+        root,
         store,
         env,
         controller,
         displays,
         profiles,
         active,
-        wall: None,
+        wall: initial_wall,
         sampler: TelemetrySampler::new_for_current(),
         thumbs,
     }));

@@ -8,10 +8,12 @@ name = "ddc-rust"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 ddc-core = { path = "../ddc-core" }
 ddc-win32 = { path = "../ddc-win32" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 uuid.workspace = true
 windows-core = "0.62"
 
