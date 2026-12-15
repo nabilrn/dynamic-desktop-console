@@ -629,8 +629,9 @@ fn run_smoke_test() -> Result<(), String> {
         while !stop_c.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut s, _)) => {
+                    let _ = s.set_nonblocking(false);
                     let mut buf = [0u8; 4096];
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
                     let _ = s.read(&mut buf);
                     let _ = s.write_all(resp.as_bytes());
                     let _ = s.flush();

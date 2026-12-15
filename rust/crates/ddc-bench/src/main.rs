@@ -306,8 +306,9 @@ fn start_local_server() -> (u16, Arc<AtomicBool>) {
         while !stop_c.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     let mut buf = [0u8; 4096];
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                     let _ = stream.read(&mut buf);
                     let _ = stream.write_all(&resp);
                     let _ = stream.flush();
