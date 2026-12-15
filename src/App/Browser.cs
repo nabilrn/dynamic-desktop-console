@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -16,6 +17,8 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace Ddc;
 
+internal readonly record struct BrowserTelemetry(int Renderers, int Processes, long MemoryMb);
+
 internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
 {
     Task<CoreWebView2Environment>? environment;
@@ -26,10 +29,31 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
     public Task<CoreWebView2Environment> Environment()
     {
         if (environment is null || environment.IsFaulted)
+        {
+            var options = new CoreWebView2EnvironmentOptions(
+                additionalBrowserArguments:
+                    "--disable-features=ProcessPerSiteUpToMainFrameThreshold " +
+                    "--enable-gpu-rasterization " +
+                    "--enable-zero-copy " +
+                    "--disable-smooth-scrolling " +
+                    "--num-raster-threads=1 " +
+                    "--js-flags=--max-old-space-size=384"
+            );
             environment = CoreWebView2Environment.CreateAsync(
                 null,
-                dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2")
+                dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2"),
+                options
             );
+        }
+        return environment;
+    }
+
+    public Task<CoreWebView2Environment> FallbackToDefaultEnvironment()
+    {
+        environment = CoreWebView2Environment.CreateAsync(
+            null,
+            dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2")
+        );
         return environment;
     }
 
@@ -44,6 +68,47 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
     {
         CloseDialogs();
         environment = null;
+    }
+
+    public Task<BrowserTelemetry?> SampleTelemetryAsync(bool belowNormalRenderers = false)
+    {
+        if (environment is not { IsCompletedSuccessfully: true } envTask)
+            return Task.FromResult<BrowserTelemetry?>(null);
+        IReadOnlyList<CoreWebView2ProcessInfo> infos;
+        try
+        {
+            infos = envTask.Result.GetProcessInfos();
+        }
+        catch
+        {
+            return Task.FromResult<BrowserTelemetry?>(null);
+        }
+        var snapshot = infos.Select(i => (i.ProcessId, i.Kind)).ToArray();
+        var targetPriority = belowNormalRenderers
+            ? ProcessPriorityClass.BelowNormal
+            : ProcessPriorityClass.Normal;
+        return Task.Run<BrowserTelemetry?>(() =>
+        {
+            int renderers = 0, total = 0;
+            long bytes = 0;
+            foreach (var (pid, kind) in snapshot)
+            {
+                try
+                {
+                    using var proc = Process.GetProcessById(pid);
+                    bytes += proc.WorkingSet64;
+                    total++;
+                    if (kind == CoreWebView2ProcessKind.Renderer)
+                    {
+                        renderers++;
+                        if (proc.PriorityClass != targetPriority)
+                            proc.PriorityClass = targetPriority;
+                    }
+                }
+                catch { }
+            }
+            return new BrowserTelemetry(renderers, total, bytes / (1024 * 1024));
+        });
     }
 
     // Only an explicitly navigated RFC1918 HTTPS host with a name mismatch is eligible.
@@ -76,6 +141,10 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
         s.IsZoomControlEnabled = false;
         s.IsPasswordAutosaveEnabled = false;
         s.IsGeneralAutofillEnabled = false;
+        s.IsStatusBarEnabled = false;
+        s.IsSwipeNavigationEnabled = false;
+        s.IsPinchZoomEnabled = false;
+        core.IsMuted = true;
         core.PermissionRequested += (_, e) =>
         {
             // App decisions are scoped to this request. Writing a denial into the shared
@@ -131,11 +200,16 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
                 {
                     if (requestGeneration != generation || !owner.IsVisible || explicitTarget?.Invoke() != target)
                         return;
-                    var answer = MessageBox.Show(owner,
-                        $"The TLS certificate does not match {authority}.\n\nSHA-256 fingerprint:\n{fingerprint}\n\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).\n\nTrust this certificate for this session?",
-                        "Certificate name mismatch", MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning, MessageBoxResult.No);
-                    if (answer == MessageBoxResult.Yes && requestGeneration == generation
+                    bool approved = StudioDialog.Confirm(
+                        owner,
+                        "Certificate name mismatch",
+                        $"The TLS certificate does not match {authority}.\n\nSHA-256 fingerprint:\n{fingerprint}\n\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).",
+                        confirmLabel: "Trust for session",
+                        cancelLabel: "Cancel",
+                        destructive: true,
+                        icon: MahApps.Metro.IconPacks.PackIconLucideKind.ShieldAlert
+                    );
+                    if (approved && requestGeneration == generation
                         && owner.IsVisible && explicitTarget?.Invoke() == target)
                     {
                         e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
@@ -197,9 +271,11 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
                         Title = "Dashboard sign-in",
                         Width = 720,
                         Height = 640,
+                        Background = new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x14)),
                         WindowStartupLocation = WindowStartupLocation.CenterOwner,
                         Content = view,
                     };
+                    DarkWindowChrome.Apply(popup);
                     var w = popup;
                     dialogs.Add(w);
                     w.Closed += (_, _) =>
@@ -261,6 +337,18 @@ internal sealed class BrowserTile : IDisposable
     bool viewportDirty;
     bool metricsReady;
     string? appliedMetrics;
+    bool? appliedReducedMotion;
+    bool occluded;
+    bool responseHooked;
+    bool capturingThumbnail;
+    int suspendGeneration;
+    public System.Windows.Media.Imaging.BitmapImage? Thumbnail { get; private set; }
+    public byte[]? LastThumbnailBytes { get; private set; }
+    readonly Func<bool> performanceMode;
+    readonly Func<int> recycleHours;
+    readonly Func<int> renderScalePercent;
+    int configuredRecycleHours;
+    DateTime recycleDue = DateTime.MaxValue;
 
     // Size events may arrive while Chromium is acknowledging a previous emulation command.
     // A single dispatcher-owned writer always finishes with the newest desired geometry.
@@ -278,30 +366,64 @@ internal sealed class BrowserTile : IDisposable
         {
             viewportDirty = false;
             var spec = Model.Viewport;
+            bool perf = performanceMode();
+            int scalePct = Math.Clamp(renderScalePercent(), 50, 100);
             var dpi = VisualTreeHelper.GetDpi(viewportHost);
-            double factor = spec.Scale(
-                viewportHost.ActualWidth * dpi.DpiScaleX,
-                viewportHost.ActualHeight * dpi.DpiScaleY
-            );
+            double physW = viewportHost.ActualWidth * dpi.DpiScaleX;
+            double physH = viewportHost.ActualHeight * dpi.DpiScaleY;
+            bool desktop = spec.Mode == ViewportMode.VirtualDesktop;
+            bool scaledNative = !desktop && scalePct < 100 && physW > 1280 && physH > 720;
+            int effW, effH;
+            double factor;
+            if (desktop)
+            {
+                (effW, effH) = spec.EffectiveSize(physW, physH, perf, scalePct);
+                factor = spec.ScaleFor(physW, physH, effW, effH);
+            }
+            else if (scaledNative)
+            {
+                double s = scalePct / 100.0;
+                effW = Math.Max(1280, (int)Math.Round(physW * s));
+                effH = Math.Max(720, (int)Math.Round(physH * s));
+                factor = Math.Min(physW / effW, physH / effH);
+            }
+            else
+            {
+                effW = spec.Width;
+                effH = spec.Height;
+                factor = 1;
+            }
             // Chromium accepts compositor magnification up to 10; keep margins and input in sync.
             factor = Math.Min(factor, 10 * dpi.DpiScaleX);
-            bool desktop = spec.Mode == ViewportMode.VirtualDesktop;
-            view.Width = desktop ? spec.Width * factor / dpi.DpiScaleX : viewportHost.ActualWidth;
+            view.Width = desktop ? effW * factor / dpi.DpiScaleX : viewportHost.ActualWidth;
             view.Height = desktop
-                ? spec.Height * factor / dpi.DpiScaleY
+                ? effH * factor / dpi.DpiScaleY
                 : viewportHost.ActualHeight;
             Canvas.SetLeft(view, (viewportHost.ActualWidth - view.Width) / 2);
             Canvas.SetTop(view, (viewportHost.ActualHeight - view.Height) / 2);
             if (!metricsReady || Core is not { } core)
                 continue;
-            string? metrics = desktop
+            if (appliedReducedMotion != perf)
+            {
+                await core.CallDevToolsProtocolMethodAsync(
+                    "Emulation.setEmulatedMedia",
+                    perf
+                        ? "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}]}"
+                        : "{\"features\":[]}"
+                );
+                core.MemoryUsageTargetLevel = perf || occluded
+                    ? CoreWebView2MemoryUsageTargetLevel.Low
+                    : CoreWebView2MemoryUsageTargetLevel.Normal;
+                appliedReducedMotion = perf;
+            }
+            string? metrics = desktop || scaledNative
                 ? JsonSerializer.Serialize(
                     new
                     {
-                        width = spec.Width,
-                        height = spec.Height,
-                        screenWidth = spec.Width,
-                        screenHeight = spec.Height,
+                        width = effW,
+                        height = effH,
+                        screenWidth = effW,
+                        screenHeight = effH,
                         positionX = 0,
                         positionY = 0,
                         deviceScaleFactor = 1,
@@ -327,6 +449,44 @@ internal sealed class BrowserTile : IDisposable
         }
     }
 
+    public void SetOccluded(bool hidden)
+    {
+        if (dead || occluded == hidden)
+            return;
+        occluded = hidden;
+        int gen = ++suspendGeneration;
+        if (Core is not { } core)
+            return;
+        if (!hidden)
+        {
+            try
+            {
+                core.Resume();
+                core.MemoryUsageTargetLevel = performanceMode()
+                    ? CoreWebView2MemoryUsageTargetLevel.Low
+                    : CoreWebView2MemoryUsageTargetLevel.Normal;
+            }
+            catch { }
+        }
+        else
+        {
+            _ = SuspendIfStillOccludedAsync(core, gen);
+        }
+    }
+
+    async Task SuspendIfStillOccludedAsync(CoreWebView2 core, int gen)
+    {
+        try
+        {
+            await Task.Delay(250, life.Token);
+            if (dead || !occluded || gen != suspendGeneration || Core != core)
+                return;
+            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            await core.TrySuspendAsync();
+        }
+        catch { }
+    }
+
     async void RefreshViewport()
     {
         try
@@ -349,8 +509,30 @@ internal sealed class BrowserTile : IDisposable
     readonly TextBlock error = new()
     {
         TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(12),
-        Foreground = System.Windows.Media.Brushes.White,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x98, 0x98, 0xA3)),
+        FontSize = 14,
+        TextAlignment = TextAlignment.Center,
+    };
+    readonly TextBlock errorTitle = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5)),
+        FontSize = 18,
+        FontWeight = FontWeights.Medium,
+        TextAlignment = TextAlignment.Center,
+        Margin = new Thickness(0, 0, 0, 6),
+    };
+    readonly TextBlock errorHost = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x6E, 0x6E, 0x7A)),
+        FontSize = 12,
+        TextAlignment = TextAlignment.Center,
+        Margin = new Thickness(0, 0, 0, 10),
+    };
+    readonly Grid errorOverlay = new()
+    {
+        Background = new SolidColorBrush(Color.FromRgb(0x07, 0x07, 0x08)),
         Visibility = Visibility.Collapsed,
     };
     readonly BrowserSession session;
@@ -411,13 +593,21 @@ internal sealed class BrowserTile : IDisposable
         BrowserSession session,
         Action changed,
         Action select,
-        Action<BrowserTile, bool> failed
+        Action<BrowserTile, bool> failed,
+        Func<bool>? performanceMode = null,
+        Func<int>? recycleHours = null,
+        Func<int>? renderScalePercent = null
     )
     {
         Model = model;
         this.session = session;
         this.changed = changed;
         this.failed = failed;
+        this.performanceMode = performanceMode ?? (() => false);
+        this.recycleHours = recycleHours ?? (() => 0);
+        this.renderScalePercent = renderScalePercent ?? (() => 100);
+        NetworkChange.NetworkAvailabilityChanged += NetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         title.Click += (_, _) => select();
         chrome.Children.Add(title);
         void Control(string label, Action action)
@@ -443,9 +633,27 @@ internal sealed class BrowserTile : IDisposable
         Control("Reload", Reload);
         Control("Stop", Stop);
         view.GotKeyboardFocus += (_, _) => select();
+        var errorCard = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 440,
+            Margin = new Thickness(24),
+            Padding = new Thickness(24, 18, 24, 18),
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x16)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x25)),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Children = { errorTitle, errorHost, error },
+            },
+        };
+        errorOverlay.Children.Add(errorCard);
+
         DockPanel.SetDock(chrome, Dock.Top);
         Surface.Children.Add(chrome);
-        Surface.Children.Add(error);
+        Surface.Children.Add(errorOverlay);
         viewportHost.Children.Add(view);
         Surface.Children.Add(viewportHost);
         viewportHost.ScaleChanged += RefreshViewport;
@@ -465,7 +673,26 @@ internal sealed class BrowserTile : IDisposable
             {
                 var env = await session.Environment();
                 ct.ThrowIfCancellationRequested();
-                await view.EnsureCoreWebView2Async(env);
+                try
+                {
+                    await view.EnsureCoreWebView2Async(env);
+                }
+                catch (System.Runtime.InteropServices.COMException) when (!dead && !ct.IsCancellationRequested)
+                {
+                    // Another WebView2 process (e.g. stock ProbeWindow) may still be exiting or holding
+                    // the shared user data folder with default options; retry briefly, then attach cleanly.
+                    await Task.Delay(500, ct);
+                    try
+                    {
+                        await view.EnsureCoreWebView2Async(env);
+                    }
+                    catch (System.Runtime.InteropServices.COMException) when (!dead && !ct.IsCancellationRequested)
+                    {
+                        env = await session.FallbackToDefaultEnvironment();
+                        ct.ThrowIfCancellationRequested();
+                        await view.EnsureCoreWebView2Async(env);
+                    }
+                }
                 ct.ThrowIfCancellationRequested();
                 var core = view.CoreWebView2;
                 session.Secure(core, true, () => Trace,
@@ -475,7 +702,7 @@ internal sealed class BrowserTile : IDisposable
                         if (!dead && !hideUntilLoaded)
                         {
                             view.Visibility = Visibility.Visible;
-                            error.Visibility = Visibility.Collapsed;
+                            errorOverlay.Visibility = Visibility.Collapsed;
                         }
                     });
                 core.SourceChanged += (_, _) =>
@@ -521,39 +748,8 @@ internal sealed class BrowserTile : IDisposable
                             ? e.Uri
                             : null;
                     requestedGet = null;
+                    SetResponseHook(core, knownGet != null);
                     Set(retryNavigation ? "Retrying" : "Loading");
-                };
-                core.WebResourceResponseReceived += (_, e) =>
-                {
-                    if (
-                        dead
-                        || knownGet != e.Request.Uri
-                        || e.Request.Method != "GET"
-                        || e.Response.StatusCode is not (429 or 503)
-                        || !e.Response.Headers.Contains("Retry-After")
-                    )
-                        return;
-                    string value = e.Response.Headers.GetHeader("Retry-After").Trim();
-                    if (
-                        uint.TryParse(
-                            value,
-                            NumberStyles.None,
-                            CultureInfo.InvariantCulture,
-                            out uint seconds
-                        )
-                    )
-                        retryAfter = DateTime.UtcNow.AddSeconds(seconds);
-                    else if (
-                        DateTimeOffset.TryParse(
-                            value,
-                            CultureInfo.InvariantCulture,
-                            DateTimeStyles.AssumeUniversal,
-                            out var date
-                        )
-                    )
-                        retryAfter = date.UtcDateTime;
-                    if (scheduledGet != null && retryAfter > due)
-                        due = retryAfter;
                 };
                 core.NavigationCompleted += (_, e) =>
                 {
@@ -562,6 +758,8 @@ internal sealed class BrowserTile : IDisposable
                     );
                     if (dead || currentNavigation != e.NavigationId)
                         return;
+                    if (e.HttpStatusCode is not (429 or 503))
+                        SetResponseHook(core, false);
                     LastHttpStatus = e.HttpStatusCode > 0 ? e.HttpStatusCode : null;
                     retryNavigation = false;
                     if (
@@ -648,7 +846,11 @@ internal sealed class BrowserTile : IDisposable
                 metricsReady = true;
                 await UpdateViewport();
                 ct.ThrowIfCancellationRequested();
+                if (performanceMode() && Model.Home > 0)
+                    await Task.Delay(Model.Home * 120, ct);
                 Go(Model.StartupUrl);
+                if (occluded)
+                    _ = SuspendIfStillOccludedAsync(core, ++suspendGeneration);
                 timer.Start();
             }
             finally
@@ -664,8 +866,93 @@ internal sealed class BrowserTile : IDisposable
         }
     }
 
+    void SetResponseHook(CoreWebView2 core, bool attach)
+    {
+        if (attach == responseHooked)
+            return;
+        if (attach)
+            core.WebResourceResponseReceived += OnResponseReceived;
+        else
+            core.WebResourceResponseReceived -= OnResponseReceived;
+        responseHooked = attach;
+    }
+
+    void OnResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        if (
+            dead
+            || knownGet == null
+            || knownGet != e.Request.Uri
+            || e.Request.Method != "GET"
+            || e.Response.StatusCode is not (429 or 503)
+            || !e.Response.Headers.Contains("Retry-After")
+        )
+            return;
+        string value = e.Response.Headers.GetHeader("Retry-After").Trim();
+        if (
+            uint.TryParse(
+                value,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out uint seconds
+            )
+        )
+            retryAfter = DateTime.UtcNow.AddSeconds(seconds);
+        else if (
+            DateTimeOffset.TryParse(
+                value,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var date
+            )
+        )
+            retryAfter = date.UtcDateTime;
+        if (scheduledGet != null && retryAfter > due)
+            due = retryAfter;
+        if (scheduledGet != null && sender is CoreWebView2 core)
+            SetResponseHook(core, false);
+    }
+
+    void NetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (e.IsAvailable)
+            QueueNetworkRecovery("availability restored");
+    }
+
+    void NetworkAddressChanged(object? sender, EventArgs e) =>
+        QueueNetworkRecovery("network address changed");
+
+    void QueueNetworkRecovery(string reason)
+    {
+        if (dead || Surface.Dispatcher.HasShutdownStarted || Surface.Dispatcher.HasShutdownFinished)
+            return;
+        Surface.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (dead || scheduledGet == null || Auth || State != "Navigation Failed")
+                return;
+            // A network event may accelerate a transient retry, but never override
+            // an origin server's explicit Retry-After instruction.
+            DateTime now = DateTime.UtcNow;
+            due = retryAfter > now ? retryAfter : now;
+            Diagnostics.Write("network-recovery", $"{Model.Id} {reason} attempt={retries.Attempts}");
+            changed();
+        }));
+    }
+
+    internal void NotifyNetworkRestored() => QueueNetworkRecovery("network restored");
     void ScheduleRefresh() =>
         refreshDue = DateTime.UtcNow.AddSeconds((double)Model.RefreshSeconds + Model.Home);
+
+    void ConfigureRecycle()
+    {
+        int next = Math.Clamp(recycleHours(), 0, 168);
+        if (next == configuredRecycleHours)
+            return;
+        configuredRecycleHours = next;
+        recycleDue = next > 0
+            ? DateTime.UtcNow.AddHours(next).AddSeconds(Model.Home * 90)
+            : DateTime.MaxValue;
+    }
 
     void Tick(object? s, EventArgs e)
     {
@@ -680,6 +967,20 @@ internal sealed class BrowserTile : IDisposable
             var url = scheduledGet;
             Set("Retrying");
             Go(url, retry: true);
+        }
+        else if (
+            configuredRecycleHours > 0
+            && !view.IsKeyboardFocusWithin
+            && State == "Loaded"
+            && DateTime.UtcNow >= recycleDue
+        )
+        {
+            recycleDue = DateTime.UtcNow.AddHours(configuredRecycleHours).AddSeconds(Model.Home * 90);
+            Diagnostics.Write("recycle", $"{Model.Id} {configuredRecycleHours}h");
+            if (knownGet != null && Core?.Source == knownGet)
+                Go(knownGet);
+            else
+                Core?.Reload();
         }
         else if (
             Model.RefreshSeconds >= 60
@@ -797,10 +1098,12 @@ internal sealed class BrowserTile : IDisposable
         else if (state == "Loaded")
             hideUntilLoaded = false;
         // Never flash the previous document during retries after a failed navigation.
+        errorTitle.Text = Model.Name;
+        errorHost.Text = Uri.TryCreate(Model.StartupUrl, UriKind.Absolute, out var eu) ? eu.Authority : Model.StartupUrl;
         error.Text = reason ?? state;
         bool show = hideUntilLoaded;
         view.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        error.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        errorOverlay.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         Diagnostics.Write("panel", $"{Model.Id} {state} {reason}");
         changed();
     }
@@ -810,6 +1113,7 @@ internal sealed class BrowserTile : IDisposable
         if (dead)
             return;
         ConfigureProbe();
+        ConfigureRecycle();
         title.Content = Model.Name;
         chrome.Visibility =
             Model.Clean || WebsiteFullscreen ? Visibility.Collapsed : Visibility.Visible;
@@ -832,6 +1136,7 @@ internal sealed class BrowserTile : IDisposable
         retryNavigation = retry;
         scheduledGet = null;
         requestedGet = url;
+        SetResponseHook(Core, true);
         Core.Navigate(url);
     }
 
@@ -852,12 +1157,83 @@ internal sealed class BrowserTile : IDisposable
         scheduledGet = null;
         knownGet = null;
         explicitCertificateTarget = null;
+        if (Core != null)
+            SetResponseHook(Core, false);
         if (State == "Loading")
         {
             stoppedNavigation = currentNavigation;
             Trace?.Add($"navigation {currentNavigation} operator requested Stop");
         }
         Core?.Stop();
+    }
+
+    public async Task<bool> CaptureThumbnailAsync(int decodeWidth = 480)
+    {
+        if (
+            dead
+            || occluded
+            || capturingThumbnail
+            || Core is not { } core
+            || State is not ("Loaded" or "Loading")
+        )
+            return false;
+        capturingThumbnail = true;
+        try
+        {
+            byte[]? bytes = null;
+            try
+            {
+                using var ms = new MemoryStream();
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
+                if (!dead && ms.Length > 0)
+                    bytes = ms.ToArray();
+            }
+            catch { }
+
+            if (!dead && (bytes == null || bytes.Length == 0))
+            {
+                // Fallback for VirtualDesktop / high-DPI displays where CapturePreviewAsync skips
+                string raw = await core.CallDevToolsProtocolMethodAsync(
+                    "Page.captureScreenshot",
+                    "{\"format\":\"jpeg\",\"quality\":72,\"fromSurface\":true}"
+                );
+                if (!dead && !string.IsNullOrEmpty(raw))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.GetString() is { Length: > 0 } b64)
+                        bytes = Convert.FromBase64String(b64);
+                }
+            }
+
+            if (dead || bytes == null || bytes.Length == 0)
+                return false;
+            byte[] captured = bytes;
+            var bmp = await Task.Run(() =>
+            {
+                using var src = new MemoryStream(captured);
+                var img = new System.Windows.Media.Imaging.BitmapImage();
+                img.BeginInit();
+                img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                img.DecodePixelWidth = decodeWidth;
+                img.StreamSource = src;
+                img.EndInit();
+                img.Freeze();
+                return img;
+            });
+            if (dead)
+                return false;
+            Thumbnail = bmp;
+            LastThumbnailBytes = captured;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            capturingThumbnail = false;
+        }
     }
 
     public async Task ExitWebsite()
@@ -874,6 +1250,8 @@ internal sealed class BrowserTile : IDisposable
             return;
         dead = true;
         timer.Stop();
+        NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
         scheduledGet = null;
         knownGet = null;
         requestedGet = null;

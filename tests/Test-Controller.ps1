@@ -30,11 +30,16 @@ try {
         $control = Wait-For { Find-Control $id $IdValue } $IdValue
         $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
     }
+    Click 'New'
+    Click 'Toggle inspector'
     Edit 'PanelName' 'Fixture one'
     Edit 'Startup' 'http://127.0.0.1:8765/?panel=1'
     Edit 'Zoom' '75'
+    $adv = Wait-For { Find-Control $name 'Advanced' } 'Advanced expander'
+    $adv.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Edit 'Resolution' '1600x900'
     Click 'Apply assignment'
+    Click 'Settings'
     Edit 'ProfileName' 'CI acceptance fixture'
     Click 'Save as copy'
     Wait-For { (Find-Control $id 'Notice').Current.Name -like 'Saved CI acceptance fixture*' } 'saved profile' | Out-Null
@@ -53,6 +58,7 @@ try {
     $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $targets.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
     (Find-Control $id 'TestPrimary').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Click 'Toggle inspector'
     Click 'Start / Resume wall'
     Wait-For { (Find-Control $id 'PanelStatus').Current.Name -like '*Healthy*' } 'first live panel in packaged application' | Out-Null
     Wait-For { (Find-Control $id 'WallHealthSummary').Current.Name -like '*1 healthy*' } 'wall health summary' | Out-Null
@@ -66,7 +72,8 @@ try {
     Click 'Zoom out'
     Assert-Zoom '75'
     Edit 'Zoom' '125'
-    Click 'Apply zoom'
+    (Find-Control $id 'Zoom').SetFocus()
+    (New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')
     Assert-Zoom '125'
     Click 'Reset zoom'
     Assert-Zoom '100'

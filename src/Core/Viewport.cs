@@ -38,4 +38,46 @@ public sealed record DesktopViewport
         double factor = Math.Min(physicalWidth / Width, physicalHeight / Height);
         return Fit == ViewportFit.ShrinkOnly ? Math.Min(1, factor) : factor;
     }
+
+    // In High-FPS mode or with RenderScalePercent < 100, scale down oversized rasterization
+    // while keeping a 1280x720 desktop floor so 3x3 on a 98-inch 4K wall never turns blurry.
+    public (int Width, int Height) EffectiveSize(
+        double physicalWidth,
+        double physicalHeight,
+        bool performanceMode,
+        int renderScalePercent = 100
+    )
+    {
+        int clampedScale = Math.Clamp(renderScalePercent, 50, 100);
+        if (
+            (!performanceMode && clampedScale >= 100)
+            || Mode != ViewportMode.VirtualDesktop
+            || physicalWidth <= 0
+            || physicalHeight <= 0
+        )
+            return (Width, Height);
+        double baseW = performanceMode ? Math.Max(1280, physicalWidth) : Width;
+        double baseH = performanceMode ? Math.Max(720, physicalHeight) : Height;
+        double scale = clampedScale / 100.0;
+        double maxW = Math.Max(1280, baseW * scale);
+        double maxH = Math.Max(720, baseH * scale);
+        double down = Math.Min(1.0, Math.Min(maxW / Width, maxH / Height));
+        if (down >= 0.999)
+            return (Width, Height);
+        return (
+            Math.Max(320, (int)Math.Round(Width * down)),
+            Math.Max(200, (int)Math.Round(Height * down))
+        );
+    }
+
+    public double ScaleFor(
+        double physicalWidth,
+        double physicalHeight,
+        int effectiveWidth,
+        int effectiveHeight
+    )
+    {
+        double factor = Math.Min(physicalWidth / effectiveWidth, physicalHeight / effectiveHeight);
+        return Fit == ViewportFit.ShrinkOnly ? Math.Min(1, factor) : factor;
+    }
 }

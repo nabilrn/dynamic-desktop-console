@@ -6,6 +6,9 @@ Name "Dynamic Desktop Console"
 !ifndef SetupPath
   !define SetupPath "../artifacts/DynamicDesktopConsole-Setup-x64.exe"
 !endif
+!ifndef AppVersion
+  !define AppVersion "1.0.0"
+!endif
 OutFile "${SetupPath}"
 InstallDir "$LOCALAPPDATA\Programs\Dynamic Desktop Console"
 RequestExecutionLevel user
@@ -31,6 +34,8 @@ Section "Install"
   File "${PayloadDir}\DynamicDesktopConsole.deps.json"
   File "${PayloadDir}\DynamicDesktopConsole.runtimeconfig.json"
   File "${PayloadDir}\Core.dll"
+  File "${PayloadDir}\MahApps.Metro.IconPacks.Core.dll"
+  File "${PayloadDir}\MahApps.Metro.IconPacks.Lucide.dll"
   File "${PayloadDir}\Microsoft.Web.WebView2.Core.dll"
   File "${PayloadDir}\Microsoft.Web.WebView2.Wpf.dll"
   File "${PayloadDir}\Microsoft.Web.WebView2.WinForms.dll"
@@ -41,7 +46,8 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Dynamic Desktop Console.lnk" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "DisplayName" "Dynamic Desktop Console"
-  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "0.1.4"
+  WriteRegStr HKCU "${AppKey}" "DisplayVersion" "${AppVersion}"
+  WriteRegStr HKCU "${AppKey}" "Publisher" "Dynamic Desktop Console"
   WriteRegStr HKCU "${AppKey}" "DisplayIcon" "$INSTDIR\DynamicDesktopConsole.exe"
   WriteRegStr HKCU "${AppKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
@@ -54,6 +60,8 @@ Section "Uninstall"
   Delete "$INSTDIR\DynamicDesktopConsole.deps.json"
   Delete "$INSTDIR\DynamicDesktopConsole.runtimeconfig.json"
   Delete "$INSTDIR\Core.dll"
+  Delete "$INSTDIR\MahApps.Metro.IconPacks.Core.dll"
+  Delete "$INSTDIR\MahApps.Metro.IconPacks.Lucide.dll"
   Delete "$INSTDIR\Microsoft.Web.WebView2.Core.dll"
   Delete "$INSTDIR\Microsoft.Web.WebView2.Wpf.dll"
   Delete "$INSTDIR\Microsoft.Web.WebView2.WinForms.dll"
