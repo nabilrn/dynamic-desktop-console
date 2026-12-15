@@ -40,16 +40,23 @@ $stageDir = Join-Path $outFull "msix-stage"
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
-Write-Output "Publishing self-contained win-x64 payload (v$msixVersion)..."
-dotnet publish (Join-Path $repoRoot "src\App\App.csproj") `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:RestorePackagesWithLockFile=false `
-    -p:DebugType=none `
-    -p:DebugSymbols=false `
-    -o $stageDir
-if ($LASTEXITCODE -ne 0) { throw "Self-contained dotnet publish failed ($LASTEXITCODE)" }
+$tmpLockDir = Join-Path $env:TEMP ("ddc-msix-locks-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Path $tmpLockDir -Force | Out-Null
+try {
+    Write-Output "Publishing self-contained win-x64 payload (v$msixVersion)..."
+    $lockProp = "-p:NuGetLockFilePath=$tmpLockDir\`$(MSBuildProjectName).lock.json"
+    dotnet publish (Join-Path $repoRoot "src\App\App.csproj") `
+        -c Release `
+        -r win-x64 `
+        --self-contained true `
+        $lockProp `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        -o $stageDir
+    if ($LASTEXITCODE -ne 0) { throw "Self-contained dotnet publish failed ($LASTEXITCODE)" }
+} finally {
+    Remove-Item $tmpLockDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Copy-Item (Join-Path $repoRoot "packaging\msix\Assets") (Join-Path $stageDir "Assets") -Recurse -Force
 # StoreListingLogo.png is for Partner Center upload, not needed inside MSIX payload

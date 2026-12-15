@@ -509,8 +509,30 @@ internal sealed class BrowserTile : IDisposable
     readonly TextBlock error = new()
     {
         TextWrapping = TextWrapping.Wrap,
-        Margin = new Thickness(12),
-        Foreground = System.Windows.Media.Brushes.White,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x98, 0x98, 0xA3)),
+        FontSize = 14,
+        TextAlignment = TextAlignment.Center,
+    };
+    readonly TextBlock errorTitle = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5)),
+        FontSize = 18,
+        FontWeight = FontWeights.Medium,
+        TextAlignment = TextAlignment.Center,
+        Margin = new Thickness(0, 0, 0, 6),
+    };
+    readonly TextBlock errorHost = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Foreground = new SolidColorBrush(Color.FromRgb(0x6E, 0x6E, 0x7A)),
+        FontSize = 12,
+        TextAlignment = TextAlignment.Center,
+        Margin = new Thickness(0, 0, 0, 10),
+    };
+    readonly Grid errorOverlay = new()
+    {
+        Background = new SolidColorBrush(Color.FromRgb(0x07, 0x07, 0x08)),
         Visibility = Visibility.Collapsed,
     };
     readonly BrowserSession session;
@@ -611,9 +633,27 @@ internal sealed class BrowserTile : IDisposable
         Control("Reload", Reload);
         Control("Stop", Stop);
         view.GotKeyboardFocus += (_, _) => select();
+        var errorCard = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 440,
+            Margin = new Thickness(24),
+            Padding = new Thickness(24, 18, 24, 18),
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Color.FromRgb(0x12, 0x12, 0x16)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x25)),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Children = { errorTitle, errorHost, error },
+            },
+        };
+        errorOverlay.Children.Add(errorCard);
+
         DockPanel.SetDock(chrome, Dock.Top);
         Surface.Children.Add(chrome);
-        Surface.Children.Add(error);
+        Surface.Children.Add(errorOverlay);
         viewportHost.Children.Add(view);
         Surface.Children.Add(viewportHost);
         viewportHost.ScaleChanged += RefreshViewport;
@@ -662,7 +702,7 @@ internal sealed class BrowserTile : IDisposable
                         if (!dead && !hideUntilLoaded)
                         {
                             view.Visibility = Visibility.Visible;
-                            error.Visibility = Visibility.Collapsed;
+                            errorOverlay.Visibility = Visibility.Collapsed;
                         }
                     });
                 core.SourceChanged += (_, _) =>
@@ -1058,10 +1098,12 @@ internal sealed class BrowserTile : IDisposable
         else if (state == "Loaded")
             hideUntilLoaded = false;
         // Never flash the previous document during retries after a failed navigation.
+        errorTitle.Text = Model.Name;
+        errorHost.Text = Uri.TryCreate(Model.StartupUrl, UriKind.Absolute, out var eu) ? eu.Authority : Model.StartupUrl;
         error.Text = reason ?? state;
         bool show = hideUntilLoaded;
         view.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        error.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        errorOverlay.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         Diagnostics.Write("panel", $"{Model.Id} {state} {reason}");
         changed();
     }
@@ -1138,14 +1180,37 @@ internal sealed class BrowserTile : IDisposable
         capturingThumbnail = true;
         try
         {
-            using var ms = new MemoryStream();
-            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
-            if (dead || ms.Length == 0)
+            byte[]? bytes = null;
+            try
+            {
+                using var ms = new MemoryStream();
+                await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
+                if (!dead && ms.Length > 0)
+                    bytes = ms.ToArray();
+            }
+            catch { }
+
+            if (!dead && (bytes == null || bytes.Length == 0))
+            {
+                // Fallback for VirtualDesktop / high-DPI displays where CapturePreviewAsync skips
+                string raw = await core.CallDevToolsProtocolMethodAsync(
+                    "Page.captureScreenshot",
+                    "{\"format\":\"jpeg\",\"quality\":72,\"fromSurface\":true}"
+                );
+                if (!dead && !string.IsNullOrEmpty(raw))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.GetString() is { Length: > 0 } b64)
+                        bytes = Convert.FromBase64String(b64);
+                }
+            }
+
+            if (dead || bytes == null || bytes.Length == 0)
                 return false;
-            byte[] bytes = ms.ToArray();
+            byte[] captured = bytes;
             var bmp = await Task.Run(() =>
             {
-                using var src = new MemoryStream(bytes);
+                using var src = new MemoryStream(captured);
                 var img = new System.Windows.Media.Imaging.BitmapImage();
                 img.BeginInit();
                 img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
@@ -1158,7 +1223,7 @@ internal sealed class BrowserTile : IDisposable
             if (dead)
                 return false;
             Thumbnail = bmp;
-            LastThumbnailBytes = bytes;
+            LastThumbnailBytes = captured;
             return true;
         }
         catch
