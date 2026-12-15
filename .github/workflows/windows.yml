@@ -13,12 +13,20 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: Read version from Directory.Build.props
+        shell: pwsh
+        run: |
+          [xml]$props = Get-Content Directory.Build.props -Raw
+          $version = $props.Project.PropertyGroup.Version.Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Missing Version in Directory.Build.props' }
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Resolved APP_VERSION=$version"
       - name: Restore locked dependencies
         run: dotnet restore DynamicDesktopConsole.slnx --locked-mode
       - name: Build Release x64
@@ -31,12 +39,12 @@ jobs:
           dotnet publish src/App -c Release --no-restore --self-contained false -o artifacts/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item README.md artifacts/app/
-          $zip = "artifacts/DynamicDesktopConsole-0.1.4-win-x64.zip"
+          $zip = "artifacts/DynamicDesktopConsole-$($env:APP_VERSION)-win-x64.zip"
           Compress-Archive artifacts/app/* $zip
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: DynamicDesktopConsole-0.1.4-win-x64
+          name: DynamicDesktopConsole-${{ env.APP_VERSION }}-win-x64
           path: |
             artifacts/*.zip
             artifacts/*.sha256
@@ -54,7 +62,7 @@ jobs:
             }
             $payload = (Resolve-Path artifacts/app).Path
             $output = Join-Path (Resolve-Path artifacts).Path 'DynamicDesktopConsole-Setup-x64.exe'
-            & $compiler "/DPayloadDir=$payload" "/DSetupPath=$output" (Resolve-Path packaging/windows.nsi).Path
+            & $compiler "/DPayloadDir=$payload" "/DSetupPath=$output" "/DAppVersion=$($env:APP_VERSION)" (Resolve-Path packaging/windows.nsi).Path
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $installer = Get-Item artifacts/DynamicDesktopConsole-Setup-x64.exe
@@ -91,9 +99,31 @@ jobs:
             Get-Content $stderr -Tail 20
             Get-Content "$env:LOCALAPPDATA/DynamicDesktopConsole/logs/*.jsonl" -Tail 25 -ErrorAction SilentlyContinue
           }
+      - name: Build self-contained MSIX Store package
+        shell: pwsh
+        env:
+          STORE_PACKAGE_IDENTITY: ${{ vars.STORE_PACKAGE_IDENTITY }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $identity = if ($env:STORE_PACKAGE_IDENTITY) { $env:STORE_PACKAGE_IDENTITY } else { 'DynamicDesktopConsole' }
+          $publisher = if ($env:STORE_PUBLISHER) { $env:STORE_PUBLISHER } else { 'CN=DynamicDesktopConsole' }
+          $display = if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $env:STORE_PUBLISHER_DISPLAY_NAME } else { 'Dynamic Desktop Console' }
+          ./packaging/Build-Msix.ps1 `
+            -Version $env:APP_VERSION `
+            -PackageIdentity $identity `
+            -Publisher $publisher `
+            -PublisherDisplayName $display
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: DynamicDesktopConsole-${{ env.APP_VERSION }}-win-x64-msix
+          path: |
+            artifacts/*.msix
+            artifacts/*.msix.sha256
+          if-no-files-found: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: DynamicDesktopConsole-0.1.4-win-x64
+          name: DynamicDesktopConsole-${{ env.APP_VERSION }}-win-x64
           path: retrieved
       - name: Verify downloaded ZIP and checksum
         shell: pwsh
