@@ -32,6 +32,9 @@ if (-not $makeAppx) {
     throw "makeappx.exe not found. Install the Windows 10/11 SDK to build MSIX packages."
 }
 
+$sdkBin = $makeAppx.DirectoryName
+$makePri = Join-Path $sdkBin "makepri.exe"
+
 $outFull = Join-Path $repoRoot $OutputDir
 $stageDir = Join-Path $outFull "msix-stage"
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
@@ -52,15 +55,25 @@ Copy-Item (Join-Path $repoRoot "packaging\msix\Assets") (Join-Path $stageDir "As
 # StoreListingLogo.png is for Partner Center upload, not needed inside MSIX payload
 Remove-Item (Join-Path $stageDir "Assets\StoreListingLogo.png") -ErrorAction SilentlyContinue
 
-$manifestTemplate = Get-Content (Join-Path $repoRoot "packaging\msix\AppxManifest.xml") -Raw
-$manifest = $manifestTemplate `
-    .Replace("__PACKAGE_IDENTITY__", $PackageIdentity) `
-    .Replace("__PUBLISHER__", $Publisher) `
-    .Replace("__PUBLISHER_DISPLAY_NAME__", $PublisherDisplayName) `
-    .Replace("__VERSION__", $msixVersion)
+$manifest = Get-Content (Join-Path $repoRoot "packaging\msix\AppxManifest.xml") -Raw
+$manifest = $manifest.Replace("__PACKAGE_IDENTITY__", $PackageIdentity)
+$manifest = $manifest.Replace("__PUBLISHER__", $Publisher)
+$manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", $PublisherDisplayName)
+$manifest = $manifest.Replace("__VERSION__", $msixVersion)
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifest, $utf8NoBom)
+$manifestPath = Join-Path $stageDir "AppxManifest.xml"
+[System.IO.File]::WriteAllText($manifestPath, $manifest, $utf8NoBom)
+
+if (Test-Path $makePri) {
+    $priCfg = Join-Path $env:TEMP "ddc-priconfig.xml"
+    Write-Output "Generating resources.pri using $makePri..."
+    & $makePri createconfig /cf $priCfg /dq en-US /o
+    if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed ($LASTEXITCODE)" }
+    & $makePri new /pr $stageDir /cf $priCfg /mn $manifestPath /of (Join-Path $stageDir "resources.pri") /o
+    if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
+    Remove-Item $priCfg -Force -ErrorAction SilentlyContinue
+}
 
 $msixPath = Join-Path $outFull "DynamicDesktopConsole-$Version-win-x64.msix"
 if (Test-Path $msixPath) { Remove-Item $msixPath -Force }

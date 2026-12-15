@@ -71,6 +71,9 @@ internal sealed class Wall : Window
         var handle = new WindowInteropHelper(this).EnsureHandle();
         HwndSource.FromHwnd(handle).AddHook(Hook);
         Show(); // No web content until the monitor is positively matched and placement succeeds.
+        // Cross-DPI monitor jumps (e.g. 125% laptop -> 300% 4K TV) fire WM_DPICHANGED on the first
+        // SetWindowPos and rescale the window; placing a second time snaps exact physical bounds.
+        Displays.Place(this, target.Area);
         Displays.Place(this, target.Area);
         if (!Displays.Read().Any(d => d == target) || !BoundsMatch(handle))
             throw new InvalidOperationException("Display changed during start.");

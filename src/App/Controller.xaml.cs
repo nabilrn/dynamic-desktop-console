@@ -214,11 +214,12 @@ public partial class Controller : Window
             var anim = new System.Windows.Media.Animation.DoubleAnimation(
                 0,
                 360,
-                TimeSpan.FromMilliseconds(850)
+                TimeSpan.FromMilliseconds(900)
             )
             {
                 RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
             };
+            System.Windows.Media.Animation.Timeline.SetDesiredFrameRate(anim, 15);
             RefreshSpin.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, anim);
         }
         else if (refreshSpinning)
@@ -605,7 +606,9 @@ public partial class Controller : Window
         if (Target == null)
             Say("Select a display or allow primary display to start.");
         else if (paused)
-            Say("Display ready — click Start wall to resume.");
+            Say("Display ready — click Go Live to resume.");
+        else if (Notice.Text.StartsWith("Select a display", StringComparison.Ordinal))
+            Say("");
         if (paused && !locked && identifiers.Count == 0 && profile.AutoResume && Target is { Unique: true, Primary: false })
             Start();
     }
@@ -1216,49 +1219,22 @@ public partial class Controller : Window
                 Grid.SetRow(urlBlock, 1);
                 tileGrid.Children.Add(urlBlock);
 
-                if (loadingPreview)
+                string footerLabel = health
+                    + (t?.LastHttpStatus is int code ? $"  {code}" : "")
+                    + (t != null ? $"  {age}" : "");
+                var footerText = new TextBlock
                 {
-                    var spin = new System.Windows.Media.RotateTransform(0);
-                    var loader = new PackIconLucide
-                    {
-                        Kind = PackIconLucideKind.LoaderCircle,
-                        Width = 12,
-                        Height = 12,
-                        Foreground = mutedBrush,
-                        HorizontalAlignment = HorizontalAlignment.Left,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
-                        RenderTransform = spin,
-                    };
-                    spin.BeginAnimation(
-                        System.Windows.Media.RotateTransform.AngleProperty,
-                        new System.Windows.Media.Animation.DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900))
-                        {
-                            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
-                        }
-                    );
-                    Grid.SetRow(loader, 2);
-                    tileGrid.Children.Add(loader);
-                }
-                else
-                {
-                    string footerLabel = health
-                        + (t?.LastHttpStatus is int code ? $"  {code}" : "")
-                        + (t != null ? $"  {age}" : "");
-                    var footerText = new TextBlock
-                    {
-                        Text = footerLabel,
-                        FontSize = 11,
-                        FontWeight = FontWeights.Normal,
-                        Foreground = t != null && health is "Failed" or "Retrying" or "Auth Required"
-                            ? HealthBrush(health)
-                            : mutedBrush,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    };
-                    Grid.SetRow(footerText, 2);
-                    tileGrid.Children.Add(footerText);
-                }
+                    Text = footerLabel,
+                    FontSize = 11,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = t != null && health is "Failed" or "Retrying" or "Auth Required"
+                        ? HealthBrush(health)
+                        : mutedBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetRow(footerText, 2);
+                tileGrid.Children.Add(footerText);
                 btn.Content = tileGrid;
             }
             btn.ToolTip = t == null
