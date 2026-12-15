@@ -410,8 +410,13 @@ static class Program
                 var zoomed = await first.Core.ExecuteScriptAsync(
                     "[innerWidth,innerHeight,screen.width,screen.height,devicePixelRatio]"
                 );
+                var zoomedValues = JsonSerializer.Deserialize<double[]>(zoomed);
+                var zoomedExpected = new[] { 1536.0, 864.0, 1920.0, 1080.0, 1.25 };
                 Check(
-                    zoomed == "[1536,864,1920,1080,1.25]",
+                    zoomedValues?.Length == zoomedExpected.Length
+                        && zoomedValues
+                            .Select((n, i) => Math.Abs(n - zoomedExpected[i]) < (i == 4 ? .00001 : .001))
+                            .All(ok => ok),
                     "125% browser zoom retains the Full HD screen: " + zoomed
                 );
                 await CheckDesktop(neighbor, false);

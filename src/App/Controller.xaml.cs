@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
+using MahApps.Metro.IconPacks;
 
 namespace Ddc;
 
@@ -17,14 +18,20 @@ public partial class Controller : Window
     readonly ProfileStore store = new(Path.Combine(ConsoleApp.Root, "profiles"));
     string LastFile => Path.Combine(ConsoleApp.Root, "last-profile");
     readonly BrowserSession session;
+    readonly PreviewSnapshotter snapshotter;
     Profile profile = new();
     Display? Target => Targets.SelectedItem as Display;
     Wall? wall;
     readonly DispatcherTimer displayWatch = new() { Interval = TimeSpan.FromSeconds(2) };
     readonly DispatcherTimer healthWatch = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly DispatcherTimer telemetryWatch = new() { Interval = TimeSpan.FromSeconds(5) };
+    readonly DispatcherTimer previewWatch = new() { Interval = TimeSpan.FromSeconds(2) };
     BrowserTelemetry? lastTelemetry;
     bool samplingTelemetry;
+    bool livePreviewEnabled = true;
+    bool samplingPreview;
+    bool refreshSpinning;
+    int previewCursor;
     int slot;
     string?[] tileSignatures = [];
     bool binding,
@@ -45,19 +52,30 @@ public partial class Controller : Window
     {
         InitializeComponent();
         session = new(this);
-        BuildGridPills();
+        snapshotter = new(session, () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!ready)
+                return;
+            SyncRefreshSpin(snapshotter?.IsBusy == true);
+            tileSignatures = new string?[Preview.Children.Count];
+            Status();
+        }));
+        Layouts.ItemsSource = GridSize.Presets;
         PreviewKeyDown += Shortcut;
         StateChanged += (_, _) => UpdateWindowChromeState();
         Loaded += (_, _) => Guard(Initialize);
         displayWatch.Tick += (_, _) => Guard(CheckDisplay);
         healthWatch.Tick += (_, _) => { if (wall != null) Status(); };
         telemetryWatch.Tick += (_, _) => _ = RefreshTelemetryAsync();
+        previewWatch.Tick += (_, _) => _ = RefreshNextPreviewAsync();
         Closed += (_, _) =>
         {
             ready = false;
             displayWatch.Stop();
             healthWatch.Stop();
             telemetryWatch.Stop();
+            previewWatch.Stop();
+            snapshotter.Cancel();
             Stop();
             foreach (var w in identifiers.ToArray())
                 w.Close();
@@ -80,11 +98,7 @@ public partial class Controller : Window
     {
         bool maximized = WindowState == WindowState.Maximized;
         RootFrame.Margin = maximized ? new Thickness(8) : new Thickness(0);
-        MaxRestoreGlyph.Data = System.Windows.Media.Geometry.Parse(
-            maximized
-                ? "M 2.5,0.5 H 9.5 V 7.5 M 0.5,2.5 H 7.5 V 9.5 H 0.5 Z"
-                : "M 0.5,0.5 H 9.5 V 9.5 H 0.5 Z"
-        );
+        MaxRestoreIcon.Kind = maximized ? PackIconLucideKind.Copy : PackIconLucideKind.Square;
     }
 
     void MinimizeClick(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -129,13 +143,13 @@ public partial class Controller : Window
                 )
             );
         }
-        Profiles();
         if (
             File.Exists(LastFile)
             && Guid.TryParse(File.ReadAllText(LastFile), out var last)
             && store.List().Contains(last)
         )
             Guard(() => ReadProfile(last));
+        Profiles();
         Bind();
         RefreshTargets();
         if (runtime == "")
@@ -145,8 +159,11 @@ public partial class Controller : Window
         displayWatch.Start();
         healthWatch.Start();
         telemetryWatch.Start();
+        previewWatch.Start();
         if (profile.AutoStart && Target is { Primary: false, Unique: true })
             Start();
+        else
+            ScheduleStandbyPreviews();
     }
 
     nint Hook(nint h, int msg, nint wp, nint lp, ref bool handled)
@@ -180,13 +197,63 @@ public partial class Controller : Window
     void Say(string s, bool error = false)
     {
         Notice.Text = s;
-        var dotBrush = error
-            ? (TryFindResource("AccentRed") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.IndianRed)
-            : (TryFindResource("AccentBlue") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DodgerBlue);
-        NoticeDot.Background = dotBrush;
+        Notice.Visibility = string.IsNullOrEmpty(s) ? Visibility.Collapsed : Visibility.Visible;
         Notice.Foreground = error
             ? (TryFindResource("AccentRed") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.IndianRed)
-            : (TryFindResource("TextSecondary") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LightGray);
+            : (TryFindResource("TextMuted") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray);
+    }
+
+    void SyncRefreshSpin(bool busy)
+    {
+        if (busy)
+        {
+            if (refreshSpinning)
+                return;
+            refreshSpinning = true;
+            RefreshButton.Tag = "Active";
+            var anim = new System.Windows.Media.Animation.DoubleAnimation(
+                0,
+                360,
+                TimeSpan.FromMilliseconds(850)
+            )
+            {
+                RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+            };
+            RefreshSpin.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, anim);
+        }
+        else if (refreshSpinning)
+        {
+            refreshSpinning = false;
+            RefreshButton.Tag = null;
+            RefreshSpin.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, null);
+            RefreshSpin.Angle = 0;
+        }
+    }
+
+    void PulseRefreshSpin()
+    {
+        if (refreshSpinning)
+            return;
+        var anim = new System.Windows.Media.Animation.DoubleAnimation(
+            0,
+            360,
+            TimeSpan.FromMilliseconds(480)
+        )
+        {
+            EasingFunction = new System.Windows.Media.Animation.CubicEase
+            {
+                EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut,
+            },
+        };
+        anim.Completed += (_, _) =>
+        {
+            if (!refreshSpinning)
+            {
+                RefreshSpin.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, null);
+                RefreshSpin.Angle = 0;
+            }
+        };
+        RefreshSpin.BeginAnimation(System.Windows.Media.RotateTransform.AngleProperty, anim);
     }
 
     void Guard(Action a)
@@ -216,30 +283,160 @@ public partial class Controller : Window
             MessageBoxImage.Question
         ) == MessageBoxResult.Yes;
 
-    void BuildGridPills()
+    bool showingSettings;
+
+    void ToggleSidebarClick(object s, RoutedEventArgs e)
     {
-        GridPills.Children.Clear();
-        var style = TryFindResource("GridPillButton") as Style;
-        foreach (var preset in GridSize.Presets)
+        bool visible = LeftSidebar.Visibility == Visibility.Visible;
+        LeftSidebar.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        SidebarCol.Width = visible ? new GridLength(0) : new GridLength(220);
+        Dispatcher.BeginInvoke(UpdateMonitorAspect, DispatcherPriority.Loaded);
+    }
+
+    void ShowDrawer(bool settings)
+    {
+        showingSettings = settings;
+        RightDrawer.Visibility = Visibility.Visible;
+        PanelDrawerView.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        SettingsDrawerView.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        DrawerTitle.Text = settings ? "Settings" : $"Panel {slot + 1}";
+        PanelStatus.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        DirtyBadge.Visibility = settings ? Visibility.Collapsed : DirtyBadge.Visibility;
+        InspectorToggleBtn.Tag = !settings ? "Active" : null;
+        SettingsNavBtn.Tag = settings ? "Active" : null;
+        if (!settings)
+            UpdateDirtyState();
+        Dispatcher.BeginInvoke(UpdateMonitorAspect, DispatcherPriority.Loaded);
+    }
+
+    void CloseDrawerClick(object s, RoutedEventArgs e)
+    {
+        RightDrawer.Visibility = Visibility.Collapsed;
+        InspectorToggleBtn.Tag = null;
+        SettingsNavBtn.Tag = null;
+        Dispatcher.BeginInvoke(UpdateMonitorAspect, DispatcherPriority.Loaded);
+    }
+
+    void ToggleInspectorClick(object s, RoutedEventArgs e)
+    {
+        if (RightDrawer.Visibility == Visibility.Visible && !showingSettings)
+            CloseDrawerClick(s, e);
+        else
+            ShowDrawer(settings: false);
+    }
+
+    void OpenSettingsClick(object s, RoutedEventArgs e)
+    {
+        if (RightDrawer.Visibility == Visibility.Visible && showingSettings)
+            CloseDrawerClick(s, e);
+        else
+            ShowDrawer(settings: true);
+    }
+
+    void MonitorStageSizeChanged(object s, SizeChangedEventArgs e) => UpdateMonitorAspect();
+
+    void UpdateMonitorAspect()
+    {
+        if (MonitorStage.ActualWidth <= 60 || MonitorStage.ActualHeight <= 90)
+            return;
+        double aspect = Target is { Area.Width: > 0, Area.Height: > 0 } d
+            ? d.Area.Width / (double)d.Area.Height
+            : 16.0 / 9.0;
+        aspect = Math.Clamp(aspect, 1.1, 3.6);
+        double availW = Math.Max(320, MonitorStage.ActualWidth - 56);
+        double availH = Math.Max(200, MonitorStage.ActualHeight - 64);
+        double w = availW;
+        double h = w / aspect;
+        if (h > availH)
         {
-            var g = preset;
-            var btn = new Button
-            {
-                Content = g.ToString(),
-                Style = style,
-                ToolTip = $"{g} grid ({g.Count} {(g.Count == 1 ? "panel" : "panels")})",
-            };
-            btn.Click += (_, _) => ApplyGrid(g);
-            GridPills.Children.Add(btn);
+            h = availH;
+            w = h * aspect;
+        }
+        MonitorBezel.Width = Math.Floor(w);
+        MonitorBezel.Height = Math.Floor(h);
+        MonitorHeader.Width = MonitorBezel.Width;
+    }
+
+    void ScheduleStandbyPreviews(bool forceRefresh = false)
+    {
+        if (!ready || !livePreviewEnabled || wall != null || runtime == "")
+            return;
+        var targets = profile.Panels
+            .Where(p => p.Slot is int s && s >= 0 && s < profile.Layout.Count && !string.IsNullOrWhiteSpace(p.StartupUrl))
+            .OrderBy(p => p.Slot)
+            .Select(p => (p.StartupUrl, p.Zoom))
+            .ToArray();
+        snapshotter.Refresh(targets, forceRefresh);
+    }
+
+    void LivePreviewToggleClick(object s, RoutedEventArgs e)
+    {
+        livePreviewEnabled = !livePreviewEnabled;
+        LivePreviewToggle.Tag = livePreviewEnabled ? "Active" : null;
+        LivePreviewIcon.Kind = livePreviewEnabled
+            ? PackIconLucideKind.Eye
+            : PackIconLucideKind.EyeOff;
+        LivePreviewToggle.ToolTip = livePreviewEnabled ? "Hide web previews" : "Show web previews";
+        tileSignatures = new string?[Preview.Children.Count];
+        if (!livePreviewEnabled)
+        {
+            snapshotter.Cancel();
+            SyncRefreshSpin(false);
+        }
+        Status();
+        if (livePreviewEnabled)
+        {
+            if (wall != null)
+                _ = RefreshNextPreviewAsync();
+            else
+                ScheduleStandbyPreviews(forceRefresh: true);
         }
     }
 
-    void UpdateGridPills()
+    async Task RefreshNextPreviewAsync()
     {
-        for (int i = 0; i < GridPills.Children.Count && i < GridSize.Presets.Length; i++)
+        if (
+            !ready
+            || !livePreviewEnabled
+            || samplingPreview
+            || wall == null
+            || !IsVisible
+            || WindowState == WindowState.Minimized
+        )
+            return;
+        int count = profile.Layout.Count;
+        if (count <= 0)
+            return;
+        BrowserTile? targetTile = null;
+        int chosen = -1;
+        for (int step = 0; step < count; step++)
         {
-            if (GridPills.Children[i] is Button b)
-                b.Tag = GridSize.Presets[i].Equals(profile.Layout) ? "Active" : null;
+            int idx = (previewCursor + step) % count;
+            if (wall.At(idx) is { Core: not null } candidate && (wall.FocusSlot == null || wall.FocusSlot == idx))
+            {
+                targetTile = candidate;
+                chosen = idx;
+                previewCursor = (idx + 1) % count;
+                break;
+            }
+        }
+        if (targetTile == null || chosen < 0)
+            return;
+        samplingPreview = true;
+        try
+        {
+            if (await targetTile.CaptureThumbnailAsync(560) && ready && wall != null)
+            {
+                if (targetTile.Thumbnail is { } liveBmp)
+                    snapshotter.StoreLive(targetTile.Model.StartupUrl, targetTile.Model.Zoom, liveBmp, targetTile.LastThumbnailBytes);
+                if (chosen < tileSignatures.Length)
+                    tileSignatures[chosen] = null;
+                Status();
+            }
+        }
+        finally
+        {
+            samplingPreview = false;
         }
     }
 
@@ -262,7 +459,7 @@ public partial class Controller : Window
         SavedEmptyText.Visibility = sorted.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var ghostStyle = TryFindResource("GhostButton") as Style;
         var iconStyle = TryFindResource("IconButton") as Style;
-        var activeBg = TryFindResource("SurfaceElevated") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DimGray;
+        var activeBg = TryFindResource("SurfaceBg") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.DimGray;
         var primaryFg = TryFindResource("TextPrimary") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.White;
         var mutedFg = TryFindResource("TextMuted") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray;
         foreach (var item in sorted)
@@ -279,17 +476,16 @@ public partial class Controller : Window
                 Style = ghostStyle,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(9, 5, 6, 5),
-                MinHeight = 28,
-                Margin = new Thickness(0),
-                FontSize = 12,
+                Padding = new Thickness(10, 6, 6, 6),
+                MinHeight = 30,
+                FontSize = 12.5,
                 ToolTip = "Load " + choice.Name,
             };
             if (isCurrent)
             {
                 loadBtn.Background = activeBg;
                 loadBtn.Foreground = primaryFg;
-                loadBtn.FontWeight = FontWeights.Medium;
+                loadBtn.FontWeight = FontWeights.Normal;
             }
             loadBtn.Click += (_, _) => LoadProfile(choice);
             Grid.SetColumn(loadBtn, 0);
@@ -303,15 +499,12 @@ public partial class Controller : Window
                 MinHeight = 24,
                 Foreground = mutedFg,
                 ToolTip = "Delete " + choice.Name,
-                Content = new System.Windows.Shapes.Path
+                Content = new PackIconLucide
                 {
-                    Width = 9,
-                    Height = 9,
-                    Stretch = System.Windows.Media.Stretch.Uniform,
-                    Data = System.Windows.Media.Geometry.Parse("M 1,1 L 9,9 M 9,1 L 1,9"),
-                    Stroke = mutedFg,
-                    StrokeThickness = 1.3,
-                    StrokeStartLineCap = System.Windows.Media.PenLineCap.Round,
+                    Kind = PackIconLucideKind.X,
+                    Width = 12,
+                    Height = 12,
+                    Foreground = mutedFg,
                 },
             };
             delBtn.Click += (_, _) => DeleteProfile(choice);
@@ -351,6 +544,7 @@ public partial class Controller : Window
     void Bind()
     {
         binding = true;
+        Layouts.SelectedItem = profile.Layout;
         ProfileName.Text = profile.Name;
         Diagonal.Text = profile.Inches?.ToString() ?? "";
         AutoStart.IsChecked = profile.AutoStart;
@@ -359,9 +553,9 @@ public partial class Controller : Window
         SelectRenderScaleOption(profile.RenderScalePercent);
         SelectRecycleOption(profile.RecycleHours);
         binding = false;
-        UpdateGridPills();
         Draw();
         SelectSlot(slot);
+        ScheduleStandbyPreviews();
     }
 
     // Fallback when a docking station or display driver misses a topology notification.
@@ -438,6 +632,8 @@ public partial class Controller : Window
 
     void TestClick(object s, RoutedEventArgs e)
     {
+        if (binding || !ready)
+            return;
         if (Target?.Primary == true && wall != null)
             Stop();
         UpdateControlStates();
@@ -445,6 +641,8 @@ public partial class Controller : Window
 
     void PerformanceModeClick(object s, RoutedEventArgs e)
     {
+        if (binding || !ready)
+            return;
         profile.PerformanceMode = PerformanceModeCheck.IsChecked == true;
         wall?.Sync();
         _ = RefreshTelemetryAsync();
@@ -532,9 +730,9 @@ public partial class Controller : Window
             lastTelemetry = sample;
             if (sample is { } t)
             {
-                PerfReadout.Text = $"WebView2: {t.Renderers} {(t.Renderers == 1 ? "renderer" : "renderers")} · {t.MemoryMb} MB";
-                WallStateText.Text = $"Live · {t.MemoryMb} MB";
-                WallStatePill.ToolTip = $"{t.Renderers} renderer processes · {t.Processes} total WebView2 processes · {t.MemoryMb} MB RAM";
+                PerfReadout.Text = $"WebView2: {t.Renderers} {(t.Renderers == 1 ? "renderer" : "renderers")}, {t.MemoryMb} MB";
+                WallStateText.Text = $"Live  {t.MemoryMb} MB";
+                StatusPill.ToolTip = $"{t.Renderers} renderer processes, {t.Processes} total WebView2 processes, {t.MemoryMb} MB RAM";
             }
         }
         finally
@@ -613,13 +811,18 @@ public partial class Controller : Window
         TargetPlaceholder.Visibility = target == null ? Visibility.Visible : Visibility.Collapsed;
 
         StartButton.IsEnabled = !live && targetReady && !locked && identifiers.Count == 0;
+        StartButton.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
         StopButton.IsEnabled = live;
+        StopButton.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         RestoreButton.IsEnabled = wall?.FocusSlot != null;
+        RestoreButton.Visibility = wall?.FocusSlot != null ? Visibility.Visible : Visibility.Collapsed;
         ExitWebsiteButton.IsEnabled = VisibleSelection?.WebsiteFullscreen == true;
+        ExitWebsiteButton.Visibility = VisibleSelection?.WebsiteFullscreen == true ? Visibility.Visible : Visibility.Collapsed;
 
         SuggestButton.IsEnabled = target != null;
         ClearButton.IsEnabled = assigned;
         DuplicateButton.IsEnabled = assigned && FindEmptySlot() != null;
+        UpdateMonitorAspect();
 
         Resolution.IsEnabled = virtualDesktop;
         Fit.IsEnabled = virtualDesktop;
@@ -643,25 +846,35 @@ public partial class Controller : Window
 
         HeaderBreadcrumb.Text = profile.Name;
         StageTitle.Text = target is { } td
-            ? $"{profile.Layout} Wall · {td.Name}"
-            : $"{profile.Layout} Wall";
+            ? $"{profile.Layout}  —  {td.Name} ({td.Area.Width}×{td.Area.Height})"
+            : $"{profile.Layout}";
         WallStateText.Text = live
-            ? (lastTelemetry is { } tm ? $"Live · {tm.MemoryMb} MB" : "Live")
+            ? (lastTelemetry is { } tm ? $"Live  {tm.MemoryMb} MB" : "Live")
             : (paused ? "Paused" : "Standby");
         if (!live)
         {
             lastTelemetry = null;
             PerfReadout.Text = "WebView2: idle";
-            WallStatePill.ToolTip = null;
+            StatusPill.ToolTip = null;
         }
-        WallStateDot.Background = live
+        WallStateText.Foreground = live
             ? (TryFindResource("AccentLive") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.LimeGreen)
             : paused
                 ? (TryFindResource("AccentAmber") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Goldenrod)
                 : (TryFindResource("TextMuted") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray);
     }
 
-    void RefreshClick(object s, RoutedEventArgs e) => Guard(RefreshTargets);
+    void RefreshClick(object s, RoutedEventArgs e) =>
+        Guard(() =>
+        {
+            RefreshTargets();
+            if (wall == null && livePreviewEnabled)
+                ScheduleStandbyPreviews(forceRefresh: true);
+            else if (wall != null && livePreviewEnabled)
+                _ = RefreshNextPreviewAsync();
+            if (!snapshotter.IsBusy)
+                PulseRefreshSpin();
+        });
 
     void SetSize(object s, RoutedEventArgs e) =>
         Guard(() =>
@@ -681,6 +894,13 @@ public partial class Controller : Window
             ApplyGrid(GridSize.Suggest(d.Area, profile.Inches ?? d.Inches));
     }
 
+    void LayoutComboChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (binding || !ready || Layouts.SelectedItem is not GridSize g)
+            return;
+        ApplyGrid(g);
+    }
+
     void ApplyGrid(GridSize g)
     {
         if (binding || g.Equals(profile.Layout))
@@ -692,11 +912,18 @@ public partial class Controller : Window
                 "This grid deactivates live panels outside its bounds. Preserve their assignments and continue?"
             )
         )
+        {
+            binding = true;
+            Layouts.SelectedItem = profile.Layout;
+            binding = false;
             return;
+        }
         profile.Resize(g);
         slot = Math.Min(slot, g.Count - 1);
         wall?.Sync();
-        UpdateGridPills();
+        binding = true;
+        Layouts.SelectedItem = profile.Layout;
+        binding = false;
         Draw();
         SelectSlot(slot);
         Describe();
@@ -712,7 +939,16 @@ public partial class Controller : Window
         {
             int n = i;
             var btn = new Button();
-            btn.Click += (_, _) => SelectSlot(n);
+            btn.Click += (_, _) =>
+            {
+                SelectSlot(n);
+                ShowDrawer(settings: false);
+            };
+            btn.MouseDoubleClick += (_, _) =>
+            {
+                if (wall != null && wall.At(n) != null)
+                    wall.FocusPanel(n);
+            };
             Preview.Children.Add(btn);
         }
         Status();
@@ -725,7 +961,8 @@ public partial class Controller : Window
         binding = true;
         try
         {
-            PanelTitle.Text = $"Panel {n + 1}";
+            if (!showingSettings)
+                DrawerTitle.Text = $"Panel {n + 1}";
             PanelName.Text = Model?.Name ?? "";
             Startup.Text = Model?.StartupUrl ?? "";
             HealthProbe.Text = Model?.HealthProbeUrl ?? "";
@@ -783,7 +1020,12 @@ public partial class Controller : Window
             var btn = (Button)Preview.Children[i];
             string health = t?.Health ?? (p == null ? "Empty" : "Configured");
             string age = t != null ? SuccessAge(t.LastSuccess) : "";
-            string sig = $"{i == slot}|{p?.Name}|{p?.StartupUrl}|{p?.Zoom:0.###}|{p?.HealthProbeUrl}|{t?.CurrentAddress}|{health}|{t?.LastHttpStatus}|{age}|{t?.ProbeHealth}";
+            System.Windows.Media.Imaging.BitmapSource? thumb = livePreviewEnabled
+                ? ((System.Windows.Media.Imaging.BitmapSource?)t?.Thumbnail ?? (p != null ? snapshotter.TryGet(p.StartupUrl, p.Zoom) : null))
+                : null;
+            bool loadingPreview = livePreviewEnabled && wall == null && p != null && thumb == null && snapshotter.IsCapturing(p.StartupUrl, p.Zoom);
+            bool focused = wall?.FocusSlot == i;
+            string sig = $"{i == slot}|{focused}|{p?.Name}|{p?.StartupUrl}|{p?.Zoom:0.###}|{p?.HealthProbeUrl}|{t?.CurrentAddress}|{health}|{t?.LastHttpStatus}|{age}|{t?.ProbeHealth}|{loadingPreview}|{thumb?.GetHashCode()}";
             if (tileSignatures[i] == sig)
                 continue;
             tileSignatures[i] = sig;
@@ -796,63 +1038,128 @@ public partial class Controller : Window
             var mutedBrush =
                 TryFindResource("TextMuted") as System.Windows.Media.Brush
                 ?? System.Windows.Media.Brushes.Gray;
-            var pillBg =
-                TryFindResource("SurfaceElevated") as System.Windows.Media.Brush
-                ?? System.Windows.Media.Brushes.DimGray;
-            var pillBorder =
-                TryFindResource("BorderSubtle") as System.Windows.Media.Brush
-                ?? System.Windows.Media.Brushes.Gray;
-            var monoFont =
-                TryFindResource("FontMono") as System.Windows.Media.FontFamily
-                ?? new System.Windows.Media.FontFamily("Consolas");
-
-            var tileGrid = new Grid();
-            tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            tileGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             if (p == null)
             {
-                // Zen empty tile: quiet slot number top-left + subtle centered "+"
-                var slotNum = new TextBlock
+                var emptyGrid = new Grid { Margin = new Thickness(10, 8, 10, 8) };
+                emptyGrid.Children.Add(new TextBlock
                 {
                     Text = $"{i + 1:00}",
-                    FontFamily = monoFont,
                     FontSize = 11,
-                    FontWeight = FontWeights.Medium,
+                    FontWeight = FontWeights.Normal,
                     Foreground = i == slot ? secondaryBrush : mutedBrush,
-                };
-                Grid.SetRow(slotNum, 0);
-                tileGrid.Children.Add(slotNum);
-
-                var plus = new System.Windows.Shapes.Path
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top,
+                });
+                emptyGrid.Children.Add(new PackIconLucide
                 {
+                    Kind = PackIconLucideKind.Plus,
                     Width = 18,
                     Height = 18,
-                    Data = System.Windows.Media.Geometry.Parse("M 9,2 V 16 M 2,9 H 16"),
-                    Stroke = i == slot ? secondaryBrush : mutedBrush,
-                    StrokeThickness = 1.4,
-                    StrokeStartLineCap = System.Windows.Media.PenLineCap.Round,
-                    StrokeEndLineCap = System.Windows.Media.PenLineCap.Round,
+                    Foreground = i == slot ? secondaryBrush : mutedBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                btn.Content = emptyGrid;
+            }
+            else if (thumb != null)
+            {
+                // LIVE DASHBOARD THUMBNAIL PREVIEW + Broadcast Scrim HUD
+                var liveGrid = new Grid();
+                var img = new Image
+                {
+                    Source = thumb,
+                    Stretch = System.Windows.Media.Stretch.UniformToFill,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
-                Grid.SetRow(plus, 1);
-                tileGrid.Children.Add(plus);
+                System.Windows.Media.RenderOptions.SetBitmapScalingMode(img, System.Windows.Media.BitmapScalingMode.HighQuality);
+                liveGrid.Children.Add(img);
+
+                if (focused)
+                {
+                    liveGrid.Children.Add(new Border
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(6),
+                        Padding = new Thickness(6, 2, 6, 2),
+                        CornerRadius = new CornerRadius(4),
+                        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xE6, 0x25, 0x63, 0xEB)),
+                        Child = new TextBlock
+                        {
+                            Text = "Focused",
+                            FontSize = 10,
+                            FontWeight = FontWeights.Medium,
+                            Foreground = System.Windows.Media.Brushes.White,
+                        },
+                    });
+                }
+
+                var scrim = new Border
+                {
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Padding = new Thickness(9, 18, 9, 6),
+                    Background = new System.Windows.Media.LinearGradientBrush(
+                        System.Windows.Media.Color.FromArgb(0x00, 0x07, 0x08, 0x0B),
+                        System.Windows.Media.Color.FromArgb(0xE0, 0x07, 0x08, 0x0B),
+                        90
+                    ),
+                };
+                var hud = new DockPanel { LastChildFill = true };
+                var zoomBadge = new TextBlock
+                {
+                    Text = $"{p.Zoom * 100:0.#}%",
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = secondaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0),
+                };
+                DockPanel.SetDock(zoomBadge, Dock.Right);
+                hud.Children.Add(zoomBadge);
+
+                var leftHud = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                leftHud.Children.Add(new TextBlock
+                {
+                    Text = $"{i + 1:00}",
+                    FontSize = 11,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = secondaryBrush,
+                    Margin = new Thickness(0, 0, 7, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                leftHud.Children.Add(new TextBlock
+                {
+                    Text = p.Name,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                hud.Children.Add(leftHud);
+                scrim.Child = hud;
+                liveGrid.Children.Add(scrim);
+                btn.Content = liveGrid;
             }
             else
             {
-                // Top row: 01 Name ............ 100%
+                // Standby / Loading tile
+                var tileGrid = new Grid { Margin = new Thickness(12, 10, 12, 10) };
+                tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                tileGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                tileGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
                 var topBar = new DockPanel { LastChildFill = true };
                 var zoomText = new TextBlock
                 {
                     Text = $"{p.Zoom * 100:0.#}%",
-                    FontFamily = monoFont,
-                    FontSize = 10.5,
+                    FontSize = 11,
                     FontWeight = FontWeights.Normal,
                     Foreground = mutedBrush,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 0, 0),
+                    Margin = new Thickness(6, 0, 0, 0),
                 };
                 DockPanel.SetDock(zoomText, Dock.Right);
                 topBar.Children.Add(zoomText);
@@ -860,12 +1167,11 @@ public partial class Controller : Window
                 var idText = new TextBlock
                 {
                     Text = $"{i + 1:00}",
-                    FontFamily = monoFont,
                     FontSize = 11,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = secondaryBrush,
+                    FontWeight = FontWeights.Normal,
+                    Foreground = mutedBrush,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 8, 0),
+                    Margin = new Thickness(0, 0, 7, 0),
                 };
                 DockPanel.SetDock(idText, Dock.Left);
                 topBar.Children.Add(idText);
@@ -873,8 +1179,8 @@ public partial class Controller : Window
                 topBar.Children.Add(new TextBlock
                 {
                     Text = p.Name,
-                    FontSize = 13,
-                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.Normal,
                     Foreground = primaryBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     VerticalAlignment = VerticalAlignment.Center,
@@ -888,8 +1194,7 @@ public partial class Controller : Window
                 var urlBlock = new TextBlock
                 {
                     Text = displayUrl,
-                    FontFamily = monoFont,
-                    FontSize = 11,
+                    FontSize = 11.5,
                     FontWeight = FontWeights.Normal,
                     Foreground = mutedBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -898,37 +1203,57 @@ public partial class Controller : Window
                 Grid.SetRow(urlBlock, 1);
                 tileGrid.Children.Add(urlBlock);
 
-                var footer = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                footer.Children.Add(new Border
+                if (loadingPreview)
                 {
-                    Width = 7,
-                    Height = 7,
-                    CornerRadius = new CornerRadius(4),
-                    Background = HealthBrush(health),
-                    Margin = new Thickness(0, 0, 7, 0),
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-                footer.Children.Add(new TextBlock
+                    var spin = new System.Windows.Media.RotateTransform(0);
+                    var loader = new PackIconLucide
+                    {
+                        Kind = PackIconLucideKind.LoaderCircle,
+                        Width = 12,
+                        Height = 12,
+                        Foreground = mutedBrush,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
+                        RenderTransform = spin,
+                    };
+                    spin.BeginAnimation(
+                        System.Windows.Media.RotateTransform.AngleProperty,
+                        new System.Windows.Media.Animation.DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900))
+                        {
+                            RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+                        }
+                    );
+                    Grid.SetRow(loader, 2);
+                    tileGrid.Children.Add(loader);
+                }
+                else
                 {
-                    Text = health
-                        + (t?.LastHttpStatus is int code ? $" · {code}" : "")
-                        + (t != null ? $" · {SuccessAge(t.LastSuccess)}" : ""),
-                    FontSize = 11,
-                    FontWeight = FontWeights.Normal,
-                    Foreground = secondaryBrush,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-                Grid.SetRow(footer, 2);
-                tileGrid.Children.Add(footer);
+                    string footerLabel = health
+                        + (t?.LastHttpStatus is int code ? $"  {code}" : "")
+                        + (t != null ? $"  {age}" : "");
+                    var footerText = new TextBlock
+                    {
+                        Text = footerLabel,
+                        FontSize = 11,
+                        FontWeight = FontWeights.Normal,
+                        Foreground = t != null && health is "Failed" or "Retrying" or "Auth Required"
+                            ? HealthBrush(health)
+                            : mutedBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    Grid.SetRow(footerText, 2);
+                    tileGrid.Children.Add(footerText);
+                }
+                btn.Content = tileGrid;
             }
-
-            btn.Content = tileGrid;
             btn.ToolTip = t == null
                 ? p?.StartupUrl
                 : $"{t.CurrentAddress ?? p?.StartupUrl}\nNavigation health: {t.Health}\nLast top-level HTTP response: {t.LastHttpStatus?.ToString() ?? "—"}\nLast successful navigation: {t.LastSuccess?.ToLocalTime().ToString("g") ?? "—"} ({SuccessAge(t.LastSuccess)})\nEndpoint probe: {t.ProbeHealth}; HTTP {t.LastProbeHttpStatus?.ToString() ?? "—"}; {t.LastProbeLatencyMs?.ToString() ?? "—"} ms; {SuccessAge(t.LastProbe)}\nDashboard data freshness: not measured";
             btn.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
                 $"{i + 1} {p?.Name ?? "Empty"}; {health}; {(t?.LastHttpStatus is int previewHttpCode ? $"HTTP {previewHttpCode}" : "no HTTP status")}; endpoint probe {t?.ProbeHealth ?? "Disabled"}");
-            btn.FontWeight = i == slot ? FontWeights.Bold : FontWeights.Normal;
+            btn.Tag = i == slot ? "Selected" : null;
         }
         var healthOrder = new[] { "Healthy", "Loading", "Retrying", "Auth Required", "Failed", "Stopped", "Configured" };
         var healthSummary = profile.Panels
@@ -939,17 +1264,7 @@ public partial class Controller : Window
             .ToArray();
         WallHealthSummary.Text = healthSummary.Length == 0
             ? "No panels configured"
-            : string.Join(" · ", healthSummary);
-        var activeHealths = profile.Panels
-            .Where(p => p.Slot is int panelSlot && panelSlot >= 0 && panelSlot < profile.Layout.Count)
-            .Select(p => wall?.At(p.Slot!.Value)?.Health ?? "Configured")
-            .ToArray();
-        string worstHealth = activeHealths.Contains("Failed") ? "Failed"
-            : activeHealths.Contains("Retrying") || activeHealths.Contains("Auth Required") ? "Retrying"
-            : activeHealths.Contains("Loading") ? "Loading"
-            : activeHealths.Contains("Healthy") ? "Healthy"
-            : activeHealths.Length > 0 ? "Configured" : "Empty";
-        SummaryDot.Background = HealthBrush(worstHealth);
+            : string.Join(", ", healthSummary);
 
         PanelStatus.ToolTip = Tile?.CurrentAddress;
         PanelStatus.Text =
@@ -1023,7 +1338,9 @@ public partial class Controller : Window
             wall?.Sync();
             if (navigate)
                 Tile?.Go(p.StartupUrl);
+            snapshotter.Invalidate(p.StartupUrl, p.Zoom);
             SelectSlot(slot);
+            ScheduleStandbyPreviews();
             Say("Assignment applied. Save profile to keep changes.");
         });
 
@@ -1253,6 +1570,8 @@ public partial class Controller : Window
                 "Select a uniquely identified extended display, or explicitly enable primary-display testing."
             );
         profile.Validate();
+        snapshotter.Cancel();
+        SyncRefreshSpin(false);
         paused = false;
         Wall? w = null;
         w = new Wall(profile, d, session, Status, SelectSlot, () =>
@@ -1475,6 +1794,8 @@ public partial class Controller : Window
         )
             return;
         Stop();
+        snapshotter.ClearAll();
+        SyncRefreshSpin(false);
         IsEnabled = false;
         var v = new WebView2();
         var w = new Window

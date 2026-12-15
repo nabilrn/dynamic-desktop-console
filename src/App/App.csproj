@@ -4,9 +4,7 @@
   </PropertyGroup><ItemGroup>
     <Resource Include="Assets\Fonts\*.ttf" />
   </ItemGroup><ItemGroup>
-    <ProjectReference Include="../Core/Core.csproj" /><PackageReference
-      Include="Microsoft.Web.WebView2"
-      Version="1.0.4370.26"
-    />
+    <PackageReference Include="MahApps.Metro.IconPacks.Lucide" Version="6.2.1" />
+    <ProjectReference Include="../Core/Core.csproj" /><PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
   </ItemGroup>
 </Project>

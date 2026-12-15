@@ -2,12 +2,15 @@
   x:Class="Ddc.Controller"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks"
   Title="Dynamic Desktop Console"
-  Width="1280" Height="760" MinWidth="920" MinHeight="580"
+  Width="1300" Height="780" MinWidth="900" MinHeight="560"
   WindowStartupLocation="CenterScreen"
   Background="{StaticResource ShellBg}"
   Foreground="{StaticResource TextPrimary}"
   FontFamily="{StaticResource FontUI}" FontSize="12.5"
+  UseLayoutRounding="True"
+  SnapsToDevicePixels="True"
   TextOptions.TextFormattingMode="Ideal"
   TextOptions.TextRenderingMode="ClearType"
 >
@@ -17,13 +20,6 @@
   </WindowChrome.WindowChrome>
 
   <Window.Resources>
-    <Style x:Key="SectionLabel" TargetType="TextBlock">
-      <Setter Property="FontFamily" Value="{StaticResource FontUI}" />
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="FontWeight" Value="Medium" />
-      <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
-      <Setter Property="Margin" Value="2,14,0,6" />
-    </Style>
     <Style x:Key="Hairline" TargetType="Border">
       <Setter Property="Height" Value="1" />
       <Setter Property="Background" Value="{StaticResource BorderHairline}" />
@@ -38,677 +34,611 @@
         <RowDefinition Height="*" />
       </Grid.RowDefinitions>
 
-      <!-- Minimal Borderless Titlebar -->
+      <!-- ANTIGRAVITY-EXACT TOP BAR -->
       <Grid Grid.Row="0" Background="{StaticResource ShellBg}">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="220" />
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
 
-        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-          <Border Width="20" Height="20" CornerRadius="5" Background="{StaticResource SurfaceElevated}"
-                  BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1" Margin="0,0,9,0">
-            <Path Width="10" Height="10" Stretch="Uniform" Fill="{StaticResource TextPrimary}"
-                  Data="M1,1 H6 V6 H1 Z M8,1 H13 V6 H8 Z M1,8 H6 V13 H1 Z M8,8 H13 V13 H8 Z" />
-          </Border>
-          <TextBlock Text="DDC" FontSize="12.5" FontWeight="SemiBold"
+        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0"
+                    WindowChrome.IsHitTestVisibleInChrome="True">
+          <iconPacks:PackIconLucide Kind="LayoutGrid" Width="15" Height="15"
+                                    Foreground="{StaticResource TextPrimary}" Margin="0,0,9,0" />
+          <Button Click="ToggleSidebarClick" Style="{StaticResource IconButton}" Width="28" Height="28" MinHeight="28"
+                  ToolTip="Toggle sidebar" AutomationProperties.Name="Toggle sidebar">
+            <iconPacks:PackIconLucide Kind="PanelLeft" />
+          </Button>
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+          <TextBlock Text="DDC" FontSize="12.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+          <TextBlock Text="/" FontSize="12.5" Foreground="{StaticResource TextMuted}" Margin="8,0" VerticalAlignment="Center" />
+          <TextBlock Name="HeaderBreadcrumb" Text="Operations wall" FontSize="12.5" FontWeight="Normal"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-          <TextBlock Text="/" FontSize="12.5" Foreground="{StaticResource TextMuted}"
-                     Margin="8,0" VerticalAlignment="Center" />
-          <TextBlock Name="HeaderBreadcrumb" Text="Operations wall" FontSize="12.5"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
         </StackPanel>
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                     WindowChrome.IsHitTestVisibleInChrome="True">
-          <Border Name="WallStatePill" CornerRadius="10" Padding="9,3" Margin="0,0,8,0"
-                  Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderHairline}"
-                  BorderThickness="1" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal">
-              <Border Name="WallStateDot" Width="6" Height="6" CornerRadius="3"
-                      Background="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0" />
-              <TextBlock Name="WallStateText" Text="Standby" FontSize="11" FontWeight="Medium"
-                         Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-            </StackPanel>
-          </Border>
+          <StackPanel Name="StatusPill" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+            <TextBlock Name="WallStateText" Text="Standby" FontSize="11.5"
+                       Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Button Name="InspectorToggleBtn" Click="ToggleInspectorClick" Style="{StaticResource IconButton}"
+                  Width="28" Height="28" MinHeight="28" Margin="0,0,8,0"
+                  ToolTip="Toggle panel inspector" AutomationProperties.Name="Toggle inspector">
+            <iconPacks:PackIconLucide Kind="PanelRight" />
+          </Button>
+
           <Button Click="MinimizeClick" Style="{StaticResource CaptionButton}" ToolTip="Minimize"
                   AutomationProperties.Name="Minimize">
-            <Path Width="10" Height="1" Data="M 0,0 L 10,0"
-                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
+            <iconPacks:PackIconLucide Kind="Minus" Width="12" Height="12" />
           </Button>
           <Button Name="MaxRestoreButton" Click="MaxRestoreClick" Style="{StaticResource CaptionButton}" ToolTip="Maximize / Restore"
                   AutomationProperties.Name="Maximize">
-            <Path Name="MaxRestoreGlyph" Width="10" Height="10" Data="M 0.5,0.5 H 9.5 V 9.5 H 0.5 Z"
-                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.1" />
+            <iconPacks:PackIconLucide Name="MaxRestoreIcon" Kind="Square" Width="11" Height="11" />
           </Button>
           <Button Click="CloseClick" Style="{StaticResource CaptionCloseButton}" ToolTip="Close"
                   AutomationProperties.Name="Close">
-            <Path Width="10" Height="10" Data="M 0,0 L 10,10 M 10,0 L 0,10"
-                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.2" />
+            <iconPacks:PackIconLucide Kind="X" Width="13" Height="13" />
           </Button>
         </StackPanel>
       </Grid>
 
-      <!-- Minimal 3-Zone Workspace -->
+      <!-- MAIN BODY -->
       <Grid Grid.Row="1">
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="236" />
+          <ColumnDefinition Name="SidebarCol" Width="220" />
           <ColumnDefinition Width="*" />
-          <ColumnDefinition Width="304" />
+          <ColumnDefinition Name="DrawerCol" Width="Auto" />
         </Grid.ColumnDefinitions>
 
-        <!-- ZONE 1: Minimal Left Sidebar (Pinned bottom Settings like Antigravity) -->
-        <DockPanel Grid.Column="0" LastChildFill="True" Margin="10,4,8,10">
-          <!-- Bottom-pinned Settings Drawer -->
-          <Expander Name="SettingsExpander" DockPanel.Dock="Bottom" Margin="0,8,0,0">
-            <Expander.Header>
+        <!-- LEFT SIDEBAR -->
+        <DockPanel Name="LeftSidebar" Grid.Column="0" LastChildFill="True" Margin="10,4,10,12">
+          <Button Name="SettingsNavBtn" DockPanel.Dock="Bottom" Click="OpenSettingsClick"
+                  Style="{StaticResource GhostButton}" HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Left" Padding="9,7" Margin="0,8,0,0"
+                  AutomationProperties.Name="Settings">
+            <StackPanel Orientation="Horizontal">
+              <iconPacks:PackIconLucide Kind="Settings" Margin="0,0,9,0" />
+              <TextBlock Text="Settings" FontSize="12.5" FontWeight="Normal" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+
+          <StackPanel>
+            <Button Click="NewClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                    Padding="10,6" MinHeight="34" Margin="0,0,0,18"
+                    Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderSubtle}"
+                    AutomationProperties.Name="New">
               <StackPanel Orientation="Horizontal">
-                <Path Width="13" Height="13" Stretch="Uniform" Margin="0,0,8,0"
-                      Data="M8,5.2 A2.8,2.8 0 1,0 8,10.8 A2.8,2.8 0 1,0 8,5.2 M8,1 V2.8 M8,13.2 V15 M1,8 H2.8 M13.2,8 H15 M3.05,3.05 L4.3,4.3 M11.7,11.7 L12.95,12.95 M12.95,3.05 L11.7,4.3 M4.3,11.7 L3.05,12.95"
-                      Stroke="{StaticResource TextSecondary}" StrokeThickness="1.3"
-                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" />
-                <TextBlock Text="Settings" FontSize="12" FontWeight="Medium" VerticalAlignment="Center" />
+                <iconPacks:PackIconLucide Kind="Plus" Margin="0,0,9,0" />
+                <TextBlock Text="New Layout" FontSize="12.5" FontWeight="Normal" VerticalAlignment="Center" />
               </StackPanel>
-            </Expander.Header>
-            <StackPanel Margin="2,4,2,2">
-              <Grid Margin="0,2,0,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="72" />
-                  <ColumnDefinition Width="6" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid Grid.Column="0">
-                  <TextBox Name="Diagonal" LostFocus="SetSize" FontFamily="{StaticResource FontMono}" FontSize="11.5"
-                           ToolTip="Screen diagonal in inches (e.g. 55)" />
-                  <TextBlock Text="55&quot;" IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0,6,0"
-                             FontFamily="{StaticResource FontMono}" FontSize="11" Foreground="{StaticResource TextMuted}">
-                    <TextBlock.Style>
-                      <Style TargetType="TextBlock">
-                        <Setter Property="Visibility" Value="Collapsed" />
-                        <Style.Triggers>
-                          <DataTrigger Binding="{Binding Text, ElementName=Diagonal}" Value="">
-                            <Setter Property="Visibility" Value="Visible" />
-                          </DataTrigger>
-                        </Style.Triggers>
-                      </Style>
-                    </TextBlock.Style>
-                  </TextBlock>
-                </Grid>
-                <Button Name="SuggestButton" Grid.Column="2" Content="Auto grid" Click="SuggestClick"
-                        AutomationProperties.Name="Use suggested grid" Margin="0" FontSize="11.5" />
-              </Grid>
-              <TextBlock Name="Dimensions" FontFamily="{StaticResource FontMono}" FontSize="10"
-                         Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,6" />
-              <CheckBox Name="AutoStart" Margin="0,2,0,5" AutomationProperties.Name="Start on matched external display at launch">
-                <TextBlock Text="Auto-start on launch" FontSize="11.5" />
-              </CheckBox>
-              <CheckBox Name="AutoResume" Margin="0,0,0,5" AutomationProperties.Name="Resume on matched external display after reconnect">
-                <TextBlock Text="Auto-resume on reconnect" FontSize="11.5" />
-              </CheckBox>
-              <CheckBox Name="PerformanceModeCheck" Click="PerformanceModeClick" Margin="0,0,0,6"
-                        ToolTip="Caps oversized Virtual Desktop rasterization to match tile pixels and enables reduced motion for smoother FPS on heavy dashboards (e.g. Dynatrace)."
-                        AutomationProperties.Name="High-FPS mode">
-                <TextBlock Text="High-FPS mode" FontSize="11.5" />
-              </CheckBox>
-              <Grid Margin="0,0,0,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="8" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="Render scale" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                           VerticalAlignment="Center"
-                           ToolTip="Lower internal render resolution slightly for higher FPS (protected at 1280×720 minimum so 3×3 4K stays sharp)." />
-                <ComboBox Name="RenderScaleBox" Grid.Column="2" SelectionChanged="RenderScaleChanged"
-                          MinHeight="26" Padding="8,2,24,2" FontSize="11.5" HorizontalAlignment="Stretch"
-                          ToolTip="Internal render scale (applies live; 1280×720 minimum floor).">
-                  <ComboBoxItem Tag="100">100% Sharp</ComboBoxItem>
-                  <ComboBoxItem Tag="85">85% Balanced</ComboBoxItem>
-                  <ComboBoxItem Tag="75">75% Smooth</ComboBoxItem>
-                  <ComboBoxItem Tag="67">67% Max FPS</ComboBoxItem>
-                </ComboBox>
-              </Grid>
-              <Grid Margin="0,0,0,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="8" />
-                  <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="Auto-recycle" FontSize="11.5" Foreground="{StaticResource TextSecondary}"
-                           VerticalAlignment="Center" ToolTip="Staggered reload per panel (90s apart) to clear long-running JS memory leaks." />
-                <ComboBox Name="RecycleHoursBox" Grid.Column="2" SelectionChanged="RecycleHoursChanged"
-                          MinHeight="26" Padding="8,2,24,2" FontSize="11.5" HorizontalAlignment="Stretch"
-                          ToolTip="Periodic staggered panel recycle for 24/7 dashboards.">
-                  <ComboBoxItem Tag="0">Off</ComboBoxItem>
-                  <ComboBoxItem Tag="1">Every 1h</ComboBoxItem>
-                  <ComboBoxItem Tag="2">Every 2h</ComboBoxItem>
-                  <ComboBoxItem Tag="4">Every 4h</ComboBoxItem>
-                  <ComboBoxItem Tag="6">Every 6h</ComboBoxItem>
-                  <ComboBoxItem Tag="12">Every 12h</ComboBoxItem>
-                  <ComboBoxItem Tag="24">Every 24h</ComboBoxItem>
-                </ComboBox>
-              </Grid>
-              <TextBlock Name="PerfReadout" Text="WebView2: idle" FontFamily="{StaticResource FontMono}" FontSize="10.5"
-                         Foreground="{StaticResource TextMuted}" Margin="0,0,0,8" />
-              <Button Content="Connection diagnostics" Click="ConnectionClick" Style="{StaticResource GhostButton}"
-                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" FontSize="11.5" Margin="0,0,0,2" />
-              <Button Content="Export diagnostics" Click="ExportClick" Style="{StaticResource GhostButton}"
-                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" FontSize="11.5" Margin="0,0,0,2" />
-              <Button Content="Clear browser data" Click="ClearDataClick" Style="{StaticResource GhostButton}"
-                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" FontSize="11.5"
-                      Foreground="#F87171" Margin="0" ToolTip="Clears shared browser cookies and sessions." />
-            </StackPanel>
-          </Expander>
+            </Button>
 
-          <!-- Main Sidebar Content -->
-          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel>
-              <!-- + New layout pill -->
-              <Button Click="NewClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                      Padding="11,6" MinHeight="34" Margin="0,0,0,4"
-                      Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderSubtle}"
-                      AutomationProperties.Name="New">
-                <StackPanel Orientation="Horizontal">
-                  <Path Width="11" Height="11" Data="M 5.5,1 V 10 M 1,5.5 H 10"
-                        Stroke="{StaticResource TextPrimary}" StrokeThickness="1.5"
-                        StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                        VerticalAlignment="Center" Margin="0,0,8,0" />
-                  <TextBlock Text="New layout" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center" />
-                </StackPanel>
+            <Grid Margin="4,0,2,8">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Layouts" FontSize="11.5" FontWeight="Normal"
+                         Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Click="SaveClick" Style="{StaticResource IconButton}"
+                      Width="26" Height="26" MinHeight="26" ToolTip="Save current layout"
+                      AutomationProperties.Name="Save profile">
+                <iconPacks:PackIconLucide Kind="Save" Width="13" Height="13" />
               </Button>
+            </Grid>
 
-              <!-- Display -->
-              <TextBlock Text="Display" Style="{StaticResource SectionLabel}" Margin="2,12,0,5" />
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="4" />
-                  <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="2" />
-                  <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Grid Grid.Column="0">
-                  <ComboBox Name="Targets" AutomationProperties.Name="Target display"
-                            SelectionChanged="TargetChanged" HorizontalAlignment="Stretch" />
-                  <TextBlock Name="TargetPlaceholder" Text="No display"
-                             IsHitTestVisible="False" VerticalAlignment="Center" Margin="10,0,24,0"
-                             FontSize="12" Foreground="{StaticResource TextMuted}" />
-                </Grid>
-                <Button Grid.Column="2" Click="IdentifyClick" Style="{StaticResource IconButton}"
-                        ToolTip="Identify displays" AutomationProperties.Name="Identify displays">
-                  <Path Width="14" Height="14" Stretch="Uniform"
-                        Data="M2,3 H14 V11 H2 Z M6,13 H10 M8,11 V13"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-                <Button Grid.Column="4" Click="RefreshClick" Style="{StaticResource IconButton}"
-                        ToolTip="Refresh displays" AutomationProperties.Name="Refresh displays">
-                  <Path Width="13" Height="13" Stretch="Uniform"
-                        Data="M11.5,5 A5,5 0 1,0 11,9 M11.5,1.5 V5 H8"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-              </Grid>
-              <CheckBox Name="TestPrimary" Click="TestClick" Margin="2,8,0,0"
-                        ToolTip="Allow presenting on the primary monitor for single-screen testing"
-                        AutomationProperties.Name="Allow this session to present on the primary display for testing">
-                <TextBlock Text="Allow primary display" FontSize="11.5" />
-              </CheckBox>
-
-              <!-- 1-Click Grid Pills -->
-              <TextBlock Text="Grid" Style="{StaticResource SectionLabel}" />
-              <WrapPanel Name="GridPills" />
-
-              <!-- Saved Layouts -->
-              <Grid Margin="2,10,0,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="Layouts" FontSize="11" FontWeight="Medium"
-                           Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                  <Button Click="SaveClick" Style="{StaticResource IconButton}" Width="24" Height="24" MinHeight="24"
-                          ToolTip="Save layout" AutomationProperties.Name="Save profile">
-                    <Path Width="12" Height="12" Stretch="Uniform"
-                          Data="M2,2 H10 L13,5 V13 H2 Z M5,2 V5 H9 V2 M4,9 H11 V13 H4 Z"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.2" StrokeLineJoin="Round" />
-                  </Button>
-                  <Button Click="CopyClick" Style="{StaticResource IconButton}" Width="24" Height="24" MinHeight="24"
-                          Margin="2,0,0,0" ToolTip="Save as copy" AutomationProperties.Name="Save as copy">
-                    <Path Width="12" Height="12" Stretch="Uniform"
-                          Data="M5,5 H13 V13 H5 Z M2,9 V2 H9"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                  </Button>
-                </StackPanel>
-              </Grid>
-              <TextBox Name="ProfileName" Margin="0,0,0,6" ToolTip="Current layout name" />
-              <StackPanel Name="SavedList" />
-              <TextBlock Name="SavedEmptyText" Text="No saved layouts yet" FontSize="11.5"
-                         Foreground="{StaticResource TextMuted}" Margin="4,2,0,0" />
-            </StackPanel>
-          </ScrollViewer>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel>
+                <StackPanel Name="SavedList" />
+                <TextBlock Name="SavedEmptyText" Text="No saved layouts" FontSize="12"
+                           Foreground="{StaticResource TextMuted}" Margin="6,2,0,0" />
+              </StackPanel>
+            </ScrollViewer>
+          </StackPanel>
         </DockPanel>
 
-        <!-- ZONE 2: Clean Obsidian Center Stage (Zen Wall Canvas + Single-Row Floating Dock) -->
+        <!-- CENTER STAGE (#070708 Exact Antigravity Obsidian Canvas) -->
         <Border Grid.Column="1" Background="{StaticResource StageBg}"
                 BorderBrush="{StaticResource BorderHairline}" BorderThickness="1"
-                CornerRadius="12" Margin="2,4,2,10">
+                CornerRadius="12" Margin="0,2,10,10">
           <Grid>
             <Grid.RowDefinitions>
-              <RowDefinition Height="Auto" />
               <RowDefinition Height="*" />
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Quiet Canvas Header -->
-            <Grid Grid.Row="0" Margin="20,14,20,8">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Name="StageTitle" Grid.Column="0" Text="2 × 2 Wall" FontSize="14" FontWeight="SemiBold"
-                         Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-              <Border Grid.Column="1" VerticalAlignment="Center" CornerRadius="10" Padding="9,3"
-                      Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1">
-                <StackPanel Orientation="Horizontal">
-                  <Border Name="SummaryDot" Width="6" Height="6" CornerRadius="3"
-                          Background="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0" />
-                  <TextBlock Name="WallHealthSummary" Text="No panels configured" FontSize="11" FontWeight="Medium"
-                             Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"
+            <Grid Name="MonitorStage" Grid.Row="0" SizeChanged="MonitorStageSizeChanged">
+              <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Grid Name="MonitorHeader" Margin="4,0,4,10">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Name="StageTitle" Grid.Column="0" Text="2 × 2" FontSize="12"
+                             Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                  <TextBlock Name="WallHealthSummary" Grid.Column="1" Text="No panels configured" FontSize="11.5"
+                             Foreground="{StaticResource TextMuted}" VerticalAlignment="Center"
                              AutomationProperties.LiveSetting="Polite" />
-                </StackPanel>
-              </Border>
+                </Grid>
+
+                <Border Name="MonitorBezel" Width="820" Height="461"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        CornerRadius="10" Padding="0">
+                  <UniformGrid Name="Preview" Background="Transparent">
+                    <UniformGrid.Resources>
+                      <Style TargetType="Button">
+                        <Setter Property="Margin" Value="4" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Background" Value="#0E0E11" />
+                        <Setter Property="BorderBrush" Value="#18181E" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                        <Setter Property="Cursor" Value="Hand" />
+                        <Setter Property="HorizontalAlignment" Value="Stretch" />
+                        <Setter Property="VerticalAlignment" Value="Stretch" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                        <Setter Property="Template">
+                          <Setter.Value>
+                            <ControlTemplate TargetType="Button">
+                              <Border x:Name="TileBd"
+                                      Background="{TemplateBinding Background}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      CornerRadius="8"
+                                      ClipToBounds="True">
+                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                              </Border>
+                              <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                  <Setter TargetName="TileBd" Property="Background" Value="#131317" />
+                                  <Setter TargetName="TileBd" Property="BorderBrush" Value="#282832" />
+                                </Trigger>
+                                <Trigger Property="Tag" Value="Selected">
+                                  <Setter TargetName="TileBd" Property="Background" Value="#15151A" />
+                                  <Setter TargetName="TileBd" Property="BorderBrush" Value="#3A3A46" />
+                                  <Setter TargetName="TileBd" Property="BorderThickness" Value="1" />
+                                </Trigger>
+                              </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                          </Setter.Value>
+                        </Setter>
+                      </Style>
+                    </UniformGrid.Resources>
+                  </UniformGrid>
+                </Border>
+              </StackPanel>
             </Grid>
 
-            <!-- Hero Monitor Bezel & Zen Tile Grid -->
-            <Border Grid.Row="1" Margin="20,4,20,16" CornerRadius="12" Padding="8"
-                    Background="{StaticResource BezelBg}"
-                    BorderBrush="{StaticResource BorderHairline}" BorderThickness="1">
-              <UniformGrid Name="Preview">
-                <UniformGrid.Resources>
-                  <Style TargetType="Button">
-                    <Setter Property="Margin" Value="5" />
-                    <Setter Property="Padding" Value="14,12" />
-                    <Setter Property="Background" Value="#111318" />
-                    <Setter Property="BorderBrush" Value="#1E212B" />
-                    <Setter Property="BorderThickness" Value="1" />
-                    <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
-                    <Setter Property="Cursor" Value="Hand" />
-                    <Setter Property="HorizontalAlignment" Value="Stretch" />
-                    <Setter Property="VerticalAlignment" Value="Stretch" />
-                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    <Setter Property="VerticalContentAlignment" Value="Stretch" />
-                    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-                    <Setter Property="Template">
-                      <Setter.Value>
-                        <ControlTemplate TargetType="Button">
-                          <Border x:Name="TileBd"
-                                  Background="{TemplateBinding Background}"
-                                  BorderBrush="{TemplateBinding BorderBrush}"
-                                  BorderThickness="{TemplateBinding BorderThickness}"
-                                  CornerRadius="9"
-                                  Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
-                          </Border>
-                          <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                              <Setter TargetName="TileBd" Property="Background" Value="#161922" />
-                              <Setter TargetName="TileBd" Property="BorderBrush" Value="#323746" />
-                            </Trigger>
-                            <Trigger Property="FontWeight" Value="Bold">
-                              <Setter TargetName="TileBd" Property="Background" Value="#171A23" />
-                              <Setter TargetName="TileBd" Property="BorderBrush" Value="#E5E7EB" />
-                              <Setter TargetName="TileBd" Property="BorderThickness" Value="1.5" />
-                            </Trigger>
-                          </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                      </Setter.Value>
-                    </Setter>
-                  </Style>
-                </UniformGrid.Resources>
-              </UniformGrid>
-            </Border>
+            <!-- FLOATING BOTTOM CAPSULE (#15151A Exact Antigravity Composer Surface) -->
+            <StackPanel Grid.Row="1" Margin="24,0,24,18" HorizontalAlignment="Center" MinWidth="560" MaxWidth="740">
+              <Border CornerRadius="16" Padding="10,7"
+                      Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
 
-            <!-- Single-Row Floating Bottom Command Dock (Antigravity Style) -->
-            <Border Grid.Row="2" Margin="20,0,20,16" CornerRadius="14" Padding="14,9"
-                    Background="{StaticResource SurfaceBg}"
-                    BorderBrush="{StaticResource BorderSubtle}" BorderThickness="1">
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*" />
-                  <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <DockPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
-                  <Border Name="NoticeDot" DockPanel.Dock="Left" Width="7" Height="7" CornerRadius="4"
-                          Background="{StaticResource AccentBlue}" VerticalAlignment="Center" Margin="0,0,9,0" />
-                  <TextBlock Name="Notice" FontSize="12" Foreground="{StaticResource TextSecondary}"
-                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                             AutomationProperties.LiveSetting="Polite" />
-                </DockPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                  <Button Name="RestoreButton" Click="RestoreClick" Style="{StaticResource IconButton}"
-                          Margin="0,0,4,0" ToolTip="Restore grid (Esc)" AutomationProperties.Name="Restore grid">
-                    <Path Width="13" Height="13" Stretch="Uniform"
-                          Data="M1,1 H6 V6 H1 Z M8,1 H13 V6 H8 Z M1,8 H6 V13 H1 Z M8,8 H13 V13 H8 Z"
-                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                  </Button>
-                  <Button Name="ExitWebsiteButton" Click="ExitWebsiteClick" Style="{StaticResource IconButton}"
-                          Margin="0,0,8,0" ToolTip="Exit website fullscreen (Esc)" AutomationProperties.Name="Exit website fullscreen">
-                    <Path Width="13" Height="13" Stretch="Uniform"
-                          Data="M5,1 V5 H1 M9,1 V5 H13 M5,13 V9 H1 M9,13 V9 H13"
-                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                          StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                  </Button>
-                  <Button Name="StopButton" Click="StopClick" Margin="0,0,6,0" Padding="11,5"
-                          AutomationProperties.Name="Stop wall">
-                    <StackPanel Orientation="Horizontal">
-                      <Border Width="7" Height="7" CornerRadius="1.5" Margin="0,0,6,0"
-                              Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              VerticalAlignment="Center" />
-                      <TextBlock Text="Stop" VerticalAlignment="Center" />
-                    </StackPanel>
-                  </Button>
-                  <Button Name="StartButton" Click="StartClick" Style="{StaticResource PrimaryButton}" Margin="0"
-                          AutomationProperties.Name="Start / Resume wall">
-                    <StackPanel Orientation="Horizontal">
-                      <Path Width="8" Height="9" Stretch="Uniform" Margin="0,0,6,0"
-                            Data="M 0,0 L 8,4.5 L 0,9 Z"
-                            Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                            VerticalAlignment="Center" />
-                      <TextBlock Text="Start wall" VerticalAlignment="Center" />
-                    </StackPanel>
-                  </Button>
-                </StackPanel>
-              </Grid>
-            </Border>
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Grid MaxWidth="220" MinWidth="135">
+                      <ComboBox Name="Targets" Style="{StaticResource DockComboBox}"
+                                AutomationProperties.Name="Target display"
+                                SelectionChanged="TargetChanged" HorizontalAlignment="Stretch" />
+                      <TextBlock Name="TargetPlaceholder" Text="Select display"
+                                 IsHitTestVisible="False" VerticalAlignment="Center" Margin="9,0,22,0"
+                                 FontSize="12" Foreground="{StaticResource TextMuted}" />
+                    </Grid>
+
+                    <Border Width="1" Height="16" Background="{StaticResource BorderSubtle}" Margin="4,0" />
+
+                    <ComboBox Name="Layouts" Style="{StaticResource DockComboBox}" Width="72" FontSize="12"
+                              SelectionChanged="LayoutComboChanged" ToolTip="Grid layout" />
+
+                    <Border Width="1" Height="16" Background="{StaticResource BorderSubtle}" Margin="4,0" />
+
+                    <Button Name="LivePreviewToggle" Click="LivePreviewToggleClick" Style="{StaticResource IconButton}"
+                            Tag="Active" Width="28" Height="28" MinHeight="28"
+                            ToolTip="Hide web previews" AutomationProperties.Name="Toggle web previews">
+                      <iconPacks:PackIconLucide Name="LivePreviewIcon" Kind="Eye" />
+                    </Button>
+                    <Button Click="IdentifyClick" Style="{StaticResource IconButton}" Width="28" Height="28" MinHeight="28"
+                            Margin="2,0,0,0" ToolTip="Identify displays" AutomationProperties.Name="Identify displays">
+                      <iconPacks:PackIconLucide Kind="Monitor" />
+                    </Button>
+                    <Button Name="RefreshButton" Click="RefreshClick" Style="{StaticResource IconButton}" Width="28" Height="28" MinHeight="28"
+                            Margin="2,0,0,0" ToolTip="Refresh displays and previews" AutomationProperties.Name="Refresh displays">
+                      <iconPacks:PackIconLucide Name="RefreshIcon" Kind="RefreshCw" Width="13" Height="13"
+                                                RenderTransformOrigin="0.5,0.5">
+                        <iconPacks:PackIconLucide.RenderTransform>
+                          <RotateTransform x:Name="RefreshSpin" Angle="0" />
+                        </iconPacks:PackIconLucide.RenderTransform>
+                      </iconPacks:PackIconLucide>
+                    </Button>
+                  </StackPanel>
+
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <Button Name="RestoreButton" Click="RestoreClick" Style="{StaticResource IconButton}"
+                            Width="28" Height="28" MinHeight="28" Margin="0,0,4,0" Visibility="Collapsed"
+                            ToolTip="Restore grid (Esc)" AutomationProperties.Name="Restore grid">
+                      <iconPacks:PackIconLucide Kind="LayoutGrid" />
+                    </Button>
+                    <Button Name="ExitWebsiteButton" Click="ExitWebsiteClick" Style="{StaticResource IconButton}"
+                            Width="28" Height="28" MinHeight="28" Margin="0,0,4,0" Visibility="Collapsed"
+                            ToolTip="Exit website fullscreen (Esc)" AutomationProperties.Name="Exit website fullscreen">
+                      <iconPacks:PackIconLucide Kind="Minimize2" />
+                    </Button>
+                    <Button Name="StopButton" Click="StopClick" Style="{StaticResource StopPill}" Visibility="Collapsed"
+                            AutomationProperties.Name="Stop wall">
+                      <StackPanel Orientation="Horizontal">
+                        <iconPacks:PackIconLucide Kind="Square" Width="12" Height="12" Margin="0,0,6,0" />
+                        <TextBlock Text="Stop" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                    <Button Name="StartButton" Click="StartClick" Style="{StaticResource PrimaryPill}"
+                            AutomationProperties.Name="Start / Resume wall">
+                      <StackPanel Orientation="Horizontal">
+                        <iconPacks:PackIconLucide Kind="Play" Width="12" Height="12" Margin="0,0,6,0" />
+                        <TextBlock Text="Go Live" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                  </StackPanel>
+                </Grid>
+              </Border>
+
+              <TextBlock Name="Notice" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                         HorizontalAlignment="Center" Margin="0,7,0,0"
+                         TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
           </Grid>
         </Border>
 
-        <!-- ZONE 3: Minimal Right Inspector -->
-        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      Margin="8,4,12,10">
-          <StackPanel>
-            <!-- Clean Header -->
-            <Grid Margin="2,2,2,12">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0">
-                <TextBlock Name="PanelTitle" Text="Panel 1" FontSize="15" FontWeight="SemiBold"
-                           Foreground="{StaticResource TextPrimary}" />
-                <TextBlock Name="PanelStatus" FontSize="11" Foreground="{StaticResource TextMuted}"
-                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
-              </StackPanel>
-              <Border Name="DirtyBadge" Grid.Column="1" VerticalAlignment="Top"
-                      CornerRadius="6" Padding="7,2" Visibility="Collapsed" Margin="8,2,0,0"
-                      Background="#292011" BorderBrush="#92400E" BorderThickness="1">
-                <TextBlock Text="Unsaved" FontSize="10.5" FontWeight="SemiBold" Foreground="#FBBF24" />
-              </Border>
-            </Grid>
-
-            <!-- Core Essentials Only: Name, URL, Zoom, Apply -->
-            <Label Target="{Binding ElementName=PanelName}" Content="_Name" Margin="2,0,0,0" />
-            <Grid Margin="0,0,0,10">
-              <TextBox Name="PanelName" TextChanged="FieldEdited" KeyDown="ApplyOnEnter" />
-              <TextBlock Text="Service Health" IsHitTestVisible="False" VerticalAlignment="Center"
-                         Margin="10,0,8,0" FontSize="12" Foreground="{StaticResource TextMuted}">
-                <TextBlock.Style>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Visibility" Value="Collapsed" />
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding Text, ElementName=PanelName}" Value="">
-                        <Setter Property="Visibility" Value="Visible" />
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </TextBlock.Style>
-              </TextBlock>
-            </Grid>
-
-            <Label Target="{Binding ElementName=Startup}" Content="_URL" Margin="2,0,0,0" />
-            <Grid Margin="0,0,0,10">
-              <TextBox Name="Startup" TextChanged="FieldEdited" KeyDown="ApplyOnEnter"
-                       FontFamily="{StaticResource FontMono}" FontSize="11.5" />
-              <TextBlock Text="https://dashboard.example.com" IsHitTestVisible="False" VerticalAlignment="Center"
-                         Margin="10,0,8,0" FontFamily="{StaticResource FontMono}" FontSize="11.5"
-                         Foreground="{StaticResource TextMuted}">
-                <TextBlock.Style>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Visibility" Value="Collapsed" />
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding Text, ElementName=Startup}" Value="">
-                        <Setter Property="Visibility" Value="Visible" />
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </TextBlock.Style>
-              </TextBlock>
-            </Grid>
-
-            <!-- Compact Zoom Stepper -->
-            <Label Target="{Binding ElementName=Zoom}" Content="_Zoom %" Margin="2,0,0,0" />
-            <Grid Margin="0,0,0,12">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <Button Name="ZoomOut" Grid.Column="0" Content="−" AutomationProperties.Name="Zoom out"
-                      ToolTip="Zoom out 10%" Click="ZoomOutClick" Width="32" Padding="0" Margin="0,0,5,0" />
-              <TextBox Name="Zoom" Grid.Column="1" KeyDown="ZoomKeyDown" FontFamily="{StaticResource FontMono}"
-                       HorizontalContentAlignment="Center" Margin="0,0,5,0" ToolTip="50–200% (press Enter)" />
-              <Button Name="ZoomIn" Grid.Column="2" Content="+" AutomationProperties.Name="Zoom in"
-                      ToolTip="Zoom in 10%" Click="ZoomInClick" Width="32" Padding="0" Margin="0,0,5,0" />
-              <Button Name="ResetZoom" Grid.Column="3" Click="ZoomClick" Style="{StaticResource IconButton}"
-                      ToolTip="Reset zoom to 100% (Ctrl+0)" AutomationProperties.Name="Reset zoom">
-                <Path Width="13" Height="13" Stretch="Uniform"
-                      Data="M11.5,5 A5,5 0 1,0 11,9 M11.5,1.5 V5 H8"
-                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                      StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-              </Button>
-            </Grid>
-
-            <!-- Primary Apply + Duplicate + Quiet Trash Icon -->
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="5" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="4" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <Button Name="ApplyButton" Grid.Column="0" Content="Apply" Click="ApplyClick"
-                      AutomationProperties.Name="Apply assignment" Style="{StaticResource PrimaryButton}" Margin="0" />
-              <Button Name="DuplicateButton" Grid.Column="2" Click="DuplicatePanelClick" Style="{StaticResource IconButton}"
-                      ToolTip="Duplicate panel to next empty slot (shares active login session)"
-                      AutomationProperties.Name="Duplicate panel">
-                <Path Width="13" Height="13" Stretch="Uniform"
-                      Data="M5,5 H13 V13 H5 Z M2,9 V2 H9"
-                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                      StrokeThickness="1.25" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-              </Button>
-              <Button Name="ClearButton" Grid.Column="4" Click="ClearClick" Style="{StaticResource IconButton}"
-                      ToolTip="Clear assignment" AutomationProperties.Name="Clear assignment">
-                <Path Width="13" Height="13" Stretch="Uniform"
-                      Data="M2,4 H12 M5,4 V2.5 H9 V4 M3.5,4 L4,12.5 H10 L10.5,4"
-                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                      StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-              </Button>
-            </Grid>
-
-            <Border Style="{StaticResource Hairline}" />
-
-            <!-- Compact Live Controls Icon Bar -->
-            <Grid Margin="2,0,2,6">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <TextBlock Grid.Column="0" Text="Controls" FontSize="11" FontWeight="Medium"
-                         Foreground="{StaticResource TextMuted}" />
-              <TextBlock Name="LiveBrowserHint" Grid.Column="1" FontSize="10.5"
-                         Foreground="{StaticResource TextMuted}" Text="Standby" />
-            </Grid>
-
-            <Grid Margin="0,0,0,8">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="5" />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <Grid Grid.Column="0">
-                <TextBox Name="Address" KeyDown="AddressKeyDown" FontFamily="{StaticResource FontMono}" FontSize="11.5"
-                         ToolTip="Transient navigation (Ctrl+L)" />
-                <TextBlock Text="Go to URL… (Ctrl+L)" IsHitTestVisible="False" VerticalAlignment="Center"
-                           Margin="10,0,8,0" FontFamily="{StaticResource FontMono}" FontSize="11"
-                           Foreground="{StaticResource TextMuted}">
-                  <TextBlock.Style>
-                    <Style TargetType="TextBlock">
-                      <Setter Property="Visibility" Value="Collapsed" />
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding Text, ElementName=Address}" Value="">
-                          <Setter Property="Visibility" Value="Visible" />
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </TextBlock.Style>
-                </TextBlock>
+        <!-- COLLAPSIBLE RIGHT DRAWER (#15151A Exact Antigravity Surface) -->
+        <Border Name="RightDrawer" Grid.Column="2" Width="304" Visibility="Collapsed"
+                Background="{StaticResource ShellBg}" Margin="0,2,10,10">
+          <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderHairline}"
+                  BorderThickness="1" CornerRadius="12">
+            <DockPanel LastChildFill="True">
+              <Grid DockPanel.Dock="Top" Margin="14,12,10,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Name="DrawerTitle" Text="Panel 1" FontSize="14" FontWeight="Medium"
+                             Foreground="{StaticResource TextPrimary}" />
+                  <TextBlock Name="PanelStatus" FontSize="11" Foreground="{StaticResource TextMuted}"
+                             TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                </StackPanel>
+                <Border Name="DirtyBadge" Grid.Column="1" VerticalAlignment="Center"
+                        CornerRadius="5" Padding="6,2" Visibility="Collapsed" Margin="6,0"
+                        Background="#261D0E" BorderBrush="#78350F" BorderThickness="1">
+                  <TextBlock Text="Unsaved" FontSize="10" FontWeight="Medium" Foreground="#FBBF24" />
+                </Border>
+                <Button Grid.Column="2" Click="CloseDrawerClick" Style="{StaticResource IconButton}"
+                        Width="26" Height="26" MinHeight="26" VerticalAlignment="Top" ToolTip="Close drawer">
+                  <iconPacks:PackIconLucide Kind="X" Width="13" Height="13" />
+                </Button>
               </Grid>
-              <Button Name="GoButton" Grid.Column="2" Click="GoClick" Style="{StaticResource IconButton}"
-                      ToolTip="Navigate" AutomationProperties.Name="Go">
-                <Path Width="13" Height="13" Stretch="Uniform"
-                      Data="M2,7 H12 M8,3 L12,7 L8,11"
-                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                      StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-              </Button>
-            </Grid>
 
-            <!-- Single Sleek 8-Icon Control Pill -->
-            <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource BorderHairline}"
-                    BorderThickness="1" CornerRadius="8" Padding="3,3" Margin="0,0,0,12">
-              <UniformGrid Columns="8">
-                <Button Name="BackButton" Click="BackClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Back" AutomationProperties.Name="Back">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M11,7 H3 M7,3 L3,7 L7,11"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-                <Button Name="ForwardButton" Click="ForwardClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Forward" AutomationProperties.Name="Forward">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M3,7 H11 M7,3 L11,7 L7,11"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-                <Button Name="ReloadButton" Click="ReloadClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Reload / Retry (Ctrl+R)" AutomationProperties.Name="Reload / Retry">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M11.5,5 A5,5 0 1,0 11,9 M11.5,1.5 V5 H8"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-                <Button Name="StopLoadingButton" Click="StopLoadingClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Stop loading" AutomationProperties.Name="Stop loading">
-                  <Path Width="11" Height="11" Stretch="Uniform" Data="M2,2 L10,10 M10,2 L2,10"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" />
-                </Button>
-                <Button Name="AuthButton" Click="AuthClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Mark / clear authentication required"
-                        AutomationProperties.Name="Mark / clear authentication required">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M4,6 V4.5 A3,3 0 0,1 10,4.5 V6 M3,6 H11 V12 H3 Z"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeLineJoin="Round" />
-                </Button>
-                <Button Name="SyncSessionButton" Click="SyncSessionClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center"
-                        ToolTip="Sync login: reload all other panels to their startup URLs using this shared session"
-                        AutomationProperties.Name="Sync session to other panels">
-                  <Path Width="13" Height="13" Stretch="Uniform"
-                        Data="M2,5 H11 L8.5,2.5 M12,9 H3 L5.5,11.5"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
-                </Button>
-                <Button Name="CleanButton" Click="CleanClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Toggle segment fullscreen (F11)"
-                        AutomationProperties.Name="Toggle segment fullscreen">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M2,5 V2 H5 M9,2 H12 V5 M12,9 V12 H9 M5,12 H2 V9"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                </Button>
-                <Button Name="FocusButton" Click="FocusClick" Style="{StaticResource IconButton}"
-                        HorizontalAlignment="Center" ToolTip="Focus on display (Ctrl+F11)"
-                        AutomationProperties.Name="Focus on display">
-                  <Path Width="13" Height="13" Stretch="Uniform" Data="M2,2 H12 V12 H2 Z M5,5 H9 V9 H5 Z"
-                        Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                        StrokeThickness="1.2" StrokeLineJoin="Round" />
-                </Button>
-              </UniformGrid>
-            </Border>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="14,0,14,14">
+                <Grid>
+                  <!-- PANEL INSPECTOR -->
+                  <StackPanel Name="PanelDrawerView">
+                    <Label Target="{Binding ElementName=PanelName}" Content="_Name" Margin="0,4,0,0" />
+                    <Grid Margin="0,0,0,10">
+                      <TextBox Name="PanelName" TextChanged="FieldEdited" KeyDown="ApplyOnEnter" />
+                      <TextBlock Text="Service Health" IsHitTestVisible="False" VerticalAlignment="Center"
+                                 Margin="10,0,8,0" FontSize="12" Foreground="{StaticResource TextMuted}">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding Text, ElementName=PanelName}" Value="">
+                                <Setter Property="Visibility" Value="Visible" />
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </Grid>
 
-            <!-- Collapsed Advanced Drawer (Virtual Desktop, Resolution, Fit, Reload, Health Probe) -->
-            <Expander Header="Advanced" Margin="0,2,0,0">
-              <StackPanel Margin="0,6,0,0">
-                <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering" />
-                <ComboBox Name="RenderingMode" SelectionChanged="RenderingModeChanged"
-                          HorizontalAlignment="Stretch" Margin="0,0,0,8">
-                  <ComboBoxItem>Virtual Desktop</ComboBoxItem>
-                  <ComboBoxItem>Native Viewport</ComboBoxItem>
-                </ComboBox>
+                    <Label Target="{Binding ElementName=Startup}" Content="_URL" />
+                    <Grid Margin="0,0,0,10">
+                      <TextBox Name="Startup" TextChanged="FieldEdited" KeyDown="ApplyOnEnter" FontSize="12" />
+                      <TextBlock Text="https://dashboard.example.com" IsHitTestVisible="False" VerticalAlignment="Center"
+                                 Margin="10,0,8,0" FontSize="12" Foreground="{StaticResource TextMuted}">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding Text, ElementName=Startup}" Value="">
+                                <Setter Property="Visibility" Value="Visible" />
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </Grid>
 
-                <Grid Margin="0,0,0,8">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="6" />
-                    <ColumnDefinition Width="*" />
-                  </Grid.ColumnDefinitions>
-                  <StackPanel Grid.Column="0">
-                    <Label Target="{Binding ElementName=Resolution}" Content="Resolution" />
-                    <ComboBox Name="Resolution" IsEditable="True" SelectionChanged="FieldSelectionChanged"
-                              FontFamily="{StaticResource FontMono}" FontSize="11.5" HorizontalAlignment="Stretch">
-                      <ComboBoxItem>1280x720</ComboBoxItem>
-                      <ComboBoxItem>1920x1080</ComboBoxItem>
-                      <ComboBoxItem>2560x1440</ComboBoxItem>
-                    </ComboBox>
+                    <Label Target="{Binding ElementName=Zoom}" Content="_Zoom %" />
+                    <Grid Margin="0,0,0,12">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <Button Name="ZoomOut" Grid.Column="0" AutomationProperties.Name="Zoom out"
+                              ToolTip="Zoom out 10%" Click="ZoomOutClick" Width="30" Padding="0" Margin="0,0,5,0">
+                        <iconPacks:PackIconLucide Kind="Minus" Width="13" Height="13" />
+                      </Button>
+                      <TextBox Name="Zoom" Grid.Column="1" KeyDown="ZoomKeyDown"
+                               HorizontalContentAlignment="Center" Margin="0,0,5,0" ToolTip="50–200% (press Enter)" />
+                      <Button Name="ZoomIn" Grid.Column="2" AutomationProperties.Name="Zoom in"
+                              ToolTip="Zoom in 10%" Click="ZoomInClick" Width="30" Padding="0" Margin="0,0,5,0">
+                        <iconPacks:PackIconLucide Kind="Plus" Width="13" Height="13" />
+                      </Button>
+                      <Button Name="ResetZoom" Grid.Column="3" Click="ZoomClick" Style="{StaticResource IconButton}"
+                              ToolTip="Reset zoom (Ctrl+0)" AutomationProperties.Name="Reset zoom">
+                        <iconPacks:PackIconLucide Kind="RefreshCw" Width="13" Height="13" />
+                      </Button>
+                    </Grid>
+
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="5" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="3" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <Button Name="ApplyButton" Grid.Column="0" Content="Apply" Click="ApplyClick"
+                              AutomationProperties.Name="Apply assignment" Style="{StaticResource PrimaryPill}" />
+                      <Button Name="DuplicateButton" Grid.Column="2" Click="DuplicatePanelClick" Style="{StaticResource IconButton}"
+                              ToolTip="Duplicate panel to next empty slot (shares login)"
+                              AutomationProperties.Name="Duplicate panel">
+                        <iconPacks:PackIconLucide Kind="Copy" />
+                      </Button>
+                      <Button Name="ClearButton" Grid.Column="4" Click="ClearClick" Style="{StaticResource IconButton}"
+                              ToolTip="Clear assignment" AutomationProperties.Name="Clear assignment">
+                        <iconPacks:PackIconLucide Kind="Trash2" />
+                      </Button>
+                    </Grid>
+
+                    <Border Style="{StaticResource Hairline}" />
+
+                    <Grid Margin="0,0,0,6">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="Live controls" FontSize="11.5" FontWeight="Medium"
+                                 Foreground="{StaticResource TextSecondary}" />
+                      <TextBlock Name="LiveBrowserHint" Grid.Column="1" FontSize="11"
+                                 Foreground="{StaticResource TextMuted}" Text="Standby" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <Grid Grid.Column="0">
+                        <TextBox Name="Address" KeyDown="AddressKeyDown" FontSize="12" />
+                        <TextBlock Text="Go to URL… (Ctrl+L)" IsHitTestVisible="False" VerticalAlignment="Center"
+                                   Margin="9,0,6,0" FontSize="11.5" Foreground="{StaticResource TextMuted}">
+                          <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                              <Setter Property="Visibility" Value="Collapsed" />
+                              <Style.Triggers>
+                                <DataTrigger Binding="{Binding Text, ElementName=Address}" Value="">
+                                  <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                              </Style.Triggers>
+                            </Style>
+                          </TextBlock.Style>
+                        </TextBlock>
+                      </Grid>
+                      <Button Name="GoButton" Grid.Column="2" Click="GoClick" Style="{StaticResource IconButton}"
+                              ToolTip="Navigate" AutomationProperties.Name="Go">
+                        <iconPacks:PackIconLucide Kind="ArrowRight" />
+                      </Button>
+                    </Grid>
+
+                    <Border Background="{StaticResource InputBg}" BorderBrush="{StaticResource BorderHairline}"
+                            BorderThickness="1" CornerRadius="8" Padding="2" Margin="0,0,0,10">
+                      <UniformGrid Columns="8">
+                        <Button Name="BackButton" Click="BackClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Back" AutomationProperties.Name="Back">
+                          <iconPacks:PackIconLucide Kind="ArrowLeft" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="ForwardButton" Click="ForwardClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Forward" AutomationProperties.Name="Forward">
+                          <iconPacks:PackIconLucide Kind="ArrowRight" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="ReloadButton" Click="ReloadClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Reload (Ctrl+R)" AutomationProperties.Name="Reload / Retry">
+                          <iconPacks:PackIconLucide Kind="RefreshCw" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="StopLoadingButton" Click="StopLoadingClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Stop loading" AutomationProperties.Name="Stop loading">
+                          <iconPacks:PackIconLucide Kind="X" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="AuthButton" Click="AuthClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Mark / clear auth required" AutomationProperties.Name="Mark / clear authentication required">
+                          <iconPacks:PackIconLucide Kind="Lock" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="SyncSessionButton" Click="SyncSessionClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Sync login to other panels" AutomationProperties.Name="Sync session to other panels">
+                          <iconPacks:PackIconLucide Kind="ArrowLeftRight" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="CleanButton" Click="CleanClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Toggle chrome (F11)" AutomationProperties.Name="Toggle segment fullscreen">
+                          <iconPacks:PackIconLucide Kind="Scan" Width="13" Height="13" />
+                        </Button>
+                        <Button Name="FocusButton" Click="FocusClick" Style="{StaticResource IconButton}" HorizontalAlignment="Center" ToolTip="Focus on display (Ctrl+F11)" AutomationProperties.Name="Focus on display">
+                          <iconPacks:PackIconLucide Kind="Maximize2" Width="13" Height="13" />
+                        </Button>
+                      </UniformGrid>
+                    </Border>
+
+                    <Expander Header="Advanced">
+                      <StackPanel Margin="0,4,0,0">
+                        <Label Target="{Binding ElementName=RenderingMode}" Content="Rendering" />
+                        <ComboBox Name="RenderingMode" SelectionChanged="RenderingModeChanged" HorizontalAlignment="Stretch" Margin="0,0,0,8">
+                          <ComboBoxItem>Virtual Desktop</ComboBoxItem>
+                          <ComboBoxItem>Native Viewport</ComboBoxItem>
+                        </ComboBox>
+                        <Grid Margin="0,0,0,8">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="*" />
+                          </Grid.ColumnDefinitions>
+                          <StackPanel Grid.Column="0">
+                            <Label Target="{Binding ElementName=Resolution}" Content="Resolution" />
+                            <ComboBox Name="Resolution" IsEditable="True" SelectionChanged="FieldSelectionChanged"
+                                      FontSize="12" HorizontalAlignment="Stretch">
+                              <ComboBoxItem>1280x720</ComboBoxItem>
+                              <ComboBoxItem>1920x1080</ComboBoxItem>
+                              <ComboBoxItem>2560x1440</ComboBoxItem>
+                            </ComboBox>
+                          </StackPanel>
+                          <StackPanel Grid.Column="2">
+                            <Label Target="{Binding ElementName=Fit}" Content="Fit" />
+                            <ComboBox Name="Fit" SelectionChanged="FieldSelectionChanged" HorizontalAlignment="Stretch">
+                              <ComboBoxItem>Fit entire desktop</ComboBoxItem>
+                              <ComboBoxItem>Shrink only</ComboBoxItem>
+                            </ComboBox>
+                          </StackPanel>
+                        </Grid>
+                        <Grid Margin="0,0,0,8">
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="68" />
+                          </Grid.ColumnDefinitions>
+                          <StackPanel Grid.Column="0">
+                            <Label Target="{Binding ElementName=HealthProbe}" Content="Health probe URL" />
+                            <TextBox Name="HealthProbe" TextChanged="FieldEdited" FontSize="12" />
+                          </StackPanel>
+                          <StackPanel Grid.Column="2">
+                            <Label Target="{Binding ElementName=HealthProbeInterval}" Content="Interval" />
+                            <TextBox Name="HealthProbeInterval" TextChanged="FieldEdited" />
+                          </StackPanel>
+                        </Grid>
+                        <Label Target="{Binding ElementName=Interval}" Content="Auto-reload (s)" />
+                        <TextBox Name="Interval" TextChanged="FieldEdited" />
+                      </StackPanel>
+                    </Expander>
                   </StackPanel>
-                  <StackPanel Grid.Column="2">
-                    <Label Target="{Binding ElementName=Fit}" Content="Fit" />
-                    <ComboBox Name="Fit" SelectionChanged="FieldSelectionChanged" HorizontalAlignment="Stretch">
-                      <ComboBoxItem>Fit entire desktop</ComboBoxItem>
-                      <ComboBoxItem>Shrink only</ComboBoxItem>
-                    </ComboBox>
+
+                  <!-- SETTINGS DRAWER -->
+                  <StackPanel Name="SettingsDrawerView" Visibility="Collapsed">
+                    <Label Target="{Binding ElementName=ProfileName}" Content="Layout _name" Margin="0,4,0,0" />
+                    <TextBox Name="ProfileName" Margin="0,0,0,8" />
+                    <Grid Margin="0,0,0,4">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <Button Grid.Column="0" Content="Save" Click="SaveClick" FontSize="12" />
+                      <Button Grid.Column="2" Content="Save as copy" Click="CopyClick" FontSize="12" />
+                    </Grid>
+
+                    <Border Style="{StaticResource Hairline}" />
+
+                    <TextBlock Text="Performance" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                    <CheckBox Name="PerformanceModeCheck" Checked="PerformanceModeClick" Unchecked="PerformanceModeClick" Margin="0,0,0,8"
+                              AutomationProperties.Name="High-FPS mode">
+                      <TextBlock Text="High-FPS mode (Dynatrace / 4K)" FontSize="12" />
+                    </CheckBox>
+
+                    <Grid Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="86" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="Render scale" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                      <ComboBox Name="RenderScaleBox" Grid.Column="2" SelectionChanged="RenderScaleChanged" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Tag="100">100% Sharp</ComboBoxItem>
+                        <ComboBoxItem Tag="85">85% Balanced</ComboBoxItem>
+                        <ComboBoxItem Tag="75">75% Smooth</ComboBoxItem>
+                        <ComboBoxItem Tag="67">67% Max FPS</ComboBoxItem>
+                      </ComboBox>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="86" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="Auto-recycle" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                      <ComboBox Name="RecycleHoursBox" Grid.Column="2" SelectionChanged="RecycleHoursChanged" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Tag="0">Off</ComboBoxItem>
+                        <ComboBoxItem Tag="1">Every 1h</ComboBoxItem>
+                        <ComboBoxItem Tag="2">Every 2h</ComboBoxItem>
+                        <ComboBoxItem Tag="4">Every 4h</ComboBoxItem>
+                        <ComboBoxItem Tag="6">Every 6h</ComboBoxItem>
+                        <ComboBoxItem Tag="12">Every 12h</ComboBoxItem>
+                        <ComboBoxItem Tag="24">Every 24h</ComboBoxItem>
+                      </ComboBox>
+                    </Grid>
+
+                    <TextBlock Name="PerfReadout" Text="WebView2: idle" FontSize="11.5"
+                               Foreground="{StaticResource TextMuted}" Margin="0,2,0,0" />
+
+                    <Border Style="{StaticResource Hairline}" />
+
+                    <TextBlock Text="Display &amp; startup" FontSize="11.5" FontWeight="Medium" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8" />
+                    <CheckBox Name="TestPrimary" Checked="TestClick" Unchecked="TestClick" Margin="0,0,0,8"
+                              AutomationProperties.Name="Allow this session to present on the primary display for testing">
+                      <TextBlock Text="Allow primary display (testing)" FontSize="12" />
+                    </CheckBox>
+
+                    <Grid Margin="0,0,0,6">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="86" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Grid.Column="0" Text="Diagonal (in)" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+                      <TextBox Name="Diagonal" Grid.Column="2" LostFocus="SetSize" FontSize="12" />
+                      <Button Name="SuggestButton" Grid.Column="4" Content="Auto" Click="SuggestClick"
+                              AutomationProperties.Name="Use suggested grid" Padding="6,4" FontSize="11.5" />
+                    </Grid>
+                    <TextBlock Name="Dimensions" FontSize="11"
+                               Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+                    <CheckBox Name="AutoStart" Margin="0,0,0,6" AutomationProperties.Name="Start on matched external display at launch">
+                      <TextBlock Text="Auto-start on launch" FontSize="12" />
+                    </CheckBox>
+                    <CheckBox Name="AutoResume" Margin="0,0,0,4" AutomationProperties.Name="Resume on matched external display after reconnect">
+                      <TextBlock Text="Auto-resume on reconnect" FontSize="12" />
+                    </CheckBox>
+
+                    <Border Style="{StaticResource Hairline}" />
+
+                    <Button Content="Connection diagnostics" Click="ConnectionClick" Style="{StaticResource GhostButton}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,3" />
+                    <Button Content="Export diagnostics ZIP" Click="ExportClick" Style="{StaticResource GhostButton}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,0,0,3" />
+                    <Button Content="Clear shared browser data" Click="ClearDataClick" Style="{StaticResource GhostButton}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Foreground="#F87171" />
                   </StackPanel>
                 </Grid>
-
-                <Grid Margin="0,0,0,8">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="6" />
-                    <ColumnDefinition Width="72" />
-                  </Grid.ColumnDefinitions>
-                  <StackPanel Grid.Column="0">
-                    <Label Target="{Binding ElementName=HealthProbe}" Content="Health probe URL" />
-                    <TextBox Name="HealthProbe" TextChanged="FieldEdited" FontFamily="{StaticResource FontMono}" FontSize="11"
-                             ToolTip="Optional unauthenticated HTTP GET; blank disables probing." />
-                  </StackPanel>
-                  <StackPanel Grid.Column="2">
-                    <Label Target="{Binding ElementName=HealthProbeInterval}" Content="Interval" />
-                    <TextBox Name="HealthProbeInterval" TextChanged="FieldEdited" FontFamily="{StaticResource FontMono}"
-                             ToolTip="15–3600 seconds" />
-                  </StackPanel>
-                </Grid>
-
-                <Label Target="{Binding ElementName=Interval}" Content="Auto-reload interval (s)" />
-                <TextBox Name="Interval" TextChanged="FieldEdited" FontFamily="{StaticResource FontMono}"
-                         ToolTip="0 = manual only; otherwise 60s or longer." />
-              </StackPanel>
-            </Expander>
-          </StackPanel>
-        </ScrollViewer>
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
+        </Border>
       </Grid>
     </Grid>
   </Border>

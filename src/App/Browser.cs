@@ -323,7 +323,10 @@ internal sealed class BrowserTile : IDisposable
     bool? appliedReducedMotion;
     bool occluded;
     bool responseHooked;
+    bool capturingThumbnail;
     int suspendGeneration;
+    public System.Windows.Media.Imaging.BitmapImage? Thumbnail { get; private set; }
+    public byte[]? LastThumbnailBytes { get; private set; }
     readonly Func<bool> performanceMode;
     readonly Func<int> recycleHours;
     readonly Func<int> renderScalePercent;
@@ -677,7 +680,8 @@ internal sealed class BrowserTile : IDisposable
                     );
                     if (dead || currentNavigation != e.NavigationId)
                         return;
-                    SetResponseHook(core, false);
+                    if (e.HttpStatusCode is not (429 or 503))
+                        SetResponseHook(core, false);
                     LastHttpStatus = e.HttpStatusCode > 0 ? e.HttpStatusCode : null;
                     retryNavigation = false;
                     if (
@@ -827,6 +831,8 @@ internal sealed class BrowserTile : IDisposable
             retryAfter = date.UtcDateTime;
         if (scheduledGet != null && retryAfter > due)
             due = retryAfter;
+        if (scheduledGet != null && sender is CoreWebView2 core)
+            SetResponseHook(core, false);
     }
 
     void ScheduleRefresh() =>
@@ -1023,6 +1029,7 @@ internal sealed class BrowserTile : IDisposable
         retryNavigation = retry;
         scheduledGet = null;
         requestedGet = url;
+        SetResponseHook(Core, true);
         Core.Navigate(url);
     }
 
@@ -1043,12 +1050,60 @@ internal sealed class BrowserTile : IDisposable
         scheduledGet = null;
         knownGet = null;
         explicitCertificateTarget = null;
+        if (Core != null)
+            SetResponseHook(Core, false);
         if (State == "Loading")
         {
             stoppedNavigation = currentNavigation;
             Trace?.Add($"navigation {currentNavigation} operator requested Stop");
         }
         Core?.Stop();
+    }
+
+    public async Task<bool> CaptureThumbnailAsync(int decodeWidth = 480)
+    {
+        if (
+            dead
+            || occluded
+            || capturingThumbnail
+            || Core is not { } core
+            || State is not ("Loaded" or "Loading")
+        )
+            return false;
+        capturingThumbnail = true;
+        try
+        {
+            using var ms = new MemoryStream();
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
+            if (dead || ms.Length == 0)
+                return false;
+            byte[] bytes = ms.ToArray();
+            var bmp = await Task.Run(() =>
+            {
+                using var src = new MemoryStream(bytes);
+                var img = new System.Windows.Media.Imaging.BitmapImage();
+                img.BeginInit();
+                img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                img.DecodePixelWidth = decodeWidth;
+                img.StreamSource = src;
+                img.EndInit();
+                img.Freeze();
+                return img;
+            });
+            if (dead)
+                return false;
+            Thumbnail = bmp;
+            LastThumbnailBytes = bytes;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            capturingThumbnail = false;
+        }
     }
 
     public async Task ExitWebsite()
