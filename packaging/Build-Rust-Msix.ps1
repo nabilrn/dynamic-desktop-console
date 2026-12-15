@@ -79,7 +79,7 @@ if (Test-Path $makePri) {
     Remove-Item $priCfg -Force -ErrorAction SilentlyContinue
 }
 
-$msixPath = Join-Path $outFull "DynamicDesktopConsole-$Version-win-x64.msix"
+$msixPath = Join-Path $outFull "DynamicSplitScreen-$Version-win-x64.msix"
 if (Test-Path $msixPath) { Remove-Item $msixPath -Force }
 
 Write-Output "Packing Rust v$msixVersion MSIX using $($makeAppx.FullName)..."

@@ -798,7 +798,7 @@ fn main() {
         CreateWindowExW(
             Default::default(),
             class_name,
-            w!("Dynamic Desktop Console"),
+            w!("Dynamic Split Screen"),
             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
             120,
             70,

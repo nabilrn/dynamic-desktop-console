@@ -127,7 +127,7 @@ impl NativeWall {
             CreateWindowExW(
                 ex_style,
                 WALL_CLASS_NAME,
-                w!("Dynamic Desktop Console Wall"),
+                w!("Dynamic Split Screen Wall"),
                 WS_POPUP | WS_CLIPCHILDREN,
                 target.area.x,
                 target.area.y,

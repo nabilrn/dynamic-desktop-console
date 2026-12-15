@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Dynamic Desktop Console</title>
+<title>Dynamic Split Screen</title>
 <style>
   :root {
     --shell: #111114;
@@ -118,7 +118,7 @@
     </div>
     <div class="drag-area" id="dragBar">
       <div class="brand-row">
-        <span>DDC</span><span>/</span><span class="crumb" id="crumbName">Operations wall</span>
+        <span>Dynamic Split Screen</span><span>/</span><span class="crumb" id="crumbName">Operations wall</span>
       </div>
     </div>
     <div class="top-right">
@@ -423,7 +423,7 @@ function render() {
     document.getElementById('reloadPanelBtn').disabled = !state.wallLive || !panel;
   } else if (state.drawerMode === 'settings') {
     document.getElementById('drawerTitle').textContent = 'Settings';
-    document.getElementById('drawerSub').textContent = 'Dynamic Desktop Console v2.0.0 · Rust';
+    document.getElementById('drawerSub').textContent = 'Dynamic Split Screen v2.0.1 · Rust';
     document.getElementById('sProfileName').value = p.name || '';
     document.getElementById('sPerfMode').checked = !!p.performanceMode;
     document.getElementById('sRenderScale').value = String(p.renderScalePercent || 100);

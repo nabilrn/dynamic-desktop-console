@@ -17,18 +17,18 @@ fn main() {
     let rc_content = format!(
         "1 ICON \"{}\"\n\
          1 VERSIONINFO\n\
-         FILEVERSION 2,0,0,0\n\
-         PRODUCTVERSION 2,0,0,0\n\
+         FILEVERSION 2,0,1,0\n\
+         PRODUCTVERSION 2,0,1,0\n\
          BEGIN\n\
            BLOCK \"StringFileInfo\"\n\
            BEGIN\n\
              BLOCK \"040904b0\"\n\
              BEGIN\n\
                VALUE \"CompanyName\", \"Nabilrn\"\n\
-               VALUE \"FileDescription\", \"Dynamic Desktop Console\"\n\
-               VALUE \"FileVersion\", \"2.0.0.0\"\n\
-               VALUE \"ProductName\", \"Dynamic Desktop Console\"\n\
-               VALUE \"ProductVersion\", \"2.0.0\"\n\
+               VALUE \"FileDescription\", \"Dynamic Split Screen\"\n\
+               VALUE \"FileVersion\", \"2.0.1.0\"\n\
+               VALUE \"ProductName\", \"Dynamic Split Screen\"\n\
+               VALUE \"ProductVersion\", \"2.0.1\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\
