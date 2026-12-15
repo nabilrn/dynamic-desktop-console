@@ -55,11 +55,11 @@ jobs:
           STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
           STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
         run: |
-          $argsList = @('-OutputDir', 'artifacts')
-          if ($env:STORE_PACKAGE_IDENTITY) { $argsList += @('-PackageIdentity', $env:STORE_PACKAGE_IDENTITY) }
-          if ($env:STORE_PUBLISHER) { $argsList += @('-Publisher', $env:STORE_PUBLISHER) }
-          if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $argsList += @('-PublisherDisplayName', $env:STORE_PUBLISHER_DISPLAY_NAME) }
-          & .\packaging\Build-Rust-Msix.ps1 @argsList
+          $params = @{ OutputDir = 'artifacts' }
+          if ($env:STORE_PACKAGE_IDENTITY) { $params['PackageIdentity'] = $env:STORE_PACKAGE_IDENTITY }
+          if ($env:STORE_PUBLISHER) { $params['Publisher'] = $env:STORE_PUBLISHER }
+          if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $params['PublisherDisplayName'] = $env:STORE_PUBLISHER_DISPLAY_NAME }
+          & .\packaging\Build-Rust-Msix.ps1 @params
       - name: Package portable Rust v2 ZIP
         working-directory: .
         run: |
