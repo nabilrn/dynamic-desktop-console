@@ -199,11 +199,16 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
                 {
                     if (requestGeneration != generation || !owner.IsVisible || explicitTarget?.Invoke() != target)
                         return;
-                    var answer = MessageBox.Show(owner,
-                        $"The TLS certificate does not match {authority}.\n\nSHA-256 fingerprint:\n{fingerprint}\n\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).\n\nTrust this certificate for this session?",
-                        "Certificate name mismatch", MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning, MessageBoxResult.No);
-                    if (answer == MessageBoxResult.Yes && requestGeneration == generation
+                    bool approved = StudioDialog.Confirm(
+                        owner,
+                        "Certificate name mismatch",
+                        $"The TLS certificate does not match {authority}.\n\nSHA-256 fingerprint:\n{fingerprint}\n\nOnly continue if your administrator has independently verified this exact fingerprint and permits access. A wrong certificate can expose credentials. Approval applies to this host and certificate for the browser session (including other ports and shared panels).",
+                        confirmLabel: "Trust for session",
+                        cancelLabel: "Cancel",
+                        destructive: true,
+                        icon: MahApps.Metro.IconPacks.PackIconLucideKind.ShieldAlert
+                    );
+                    if (approved && requestGeneration == generation
                         && owner.IsVisible && explicitTarget?.Invoke() == target)
                     {
                         e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
@@ -265,9 +270,11 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
                         Title = "Dashboard sign-in",
                         Width = 720,
                         Height = 640,
+                        Background = new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x14)),
                         WindowStartupLocation = WindowStartupLocation.CenterOwner,
                         Content = view,
                     };
+                    DarkWindowChrome.Apply(popup);
                     var w = popup;
                     dialogs.Add(w);
                     w.Closed += (_, _) =>

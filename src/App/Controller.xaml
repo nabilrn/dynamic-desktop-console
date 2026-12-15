@@ -310,7 +310,6 @@
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*" />
                   <ColumnDefinition Width="Auto" />
-                  <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                   <TextBlock Name="DrawerTitle" Text="Panel 1" FontSize="14" FontWeight="Medium"
@@ -318,12 +317,7 @@
                   <TextBlock Name="PanelStatus" FontSize="11" Foreground="{StaticResource TextMuted}"
                              TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
                 </StackPanel>
-                <Border Name="DirtyBadge" Grid.Column="1" VerticalAlignment="Center"
-                        CornerRadius="5" Padding="6,2" Visibility="Collapsed" Margin="6,0"
-                        Background="#261D0E" BorderBrush="#78350F" BorderThickness="1">
-                  <TextBlock Text="Unsaved" FontSize="10" FontWeight="Medium" Foreground="#FBBF24" />
-                </Border>
-                <Button Grid.Column="2" Click="CloseDrawerClick" Style="{StaticResource IconButton}"
+                <Button Grid.Column="1" Click="CloseDrawerClick" Style="{StaticResource IconButton}"
                         Width="26" Height="26" MinHeight="26" VerticalAlignment="Top" ToolTip="Close drawer">
                   <iconPacks:PackIconLucide Kind="X" Width="13" Height="13" />
                 </Button>

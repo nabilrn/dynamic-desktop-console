@@ -274,14 +274,21 @@ public partial class Controller : Window
         }
     }
 
-    bool Confirm(string message) =>
-        MessageBox.Show(
+    bool Confirm(
+        string message,
+        string title = "Confirm action",
+        string confirmLabel = "Confirm",
+        bool destructive = false
+    ) =>
+        StudioDialog.Confirm(
             this,
+            title,
             message,
-            "Dynamic Desktop Console",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question
-        ) == MessageBoxResult.Yes;
+            confirmLabel: confirmLabel,
+            cancelLabel: "Cancel",
+            destructive: destructive,
+            icon: destructive ? PackIconLucideKind.Trash2 : PackIconLucideKind.CircleAlert
+        );
 
     bool showingSettings;
 
@@ -301,7 +308,6 @@ public partial class Controller : Window
         SettingsDrawerView.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         DrawerTitle.Text = settings ? "Settings" : $"Panel {slot + 1}";
         PanelStatus.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
-        DirtyBadge.Visibility = settings ? Visibility.Collapsed : DirtyBadge.Visibility;
         InspectorToggleBtn.Tag = !settings ? "Active" : null;
         SettingsNavBtn.Tag = settings ? "Active" : null;
         if (!settings)
@@ -794,7 +800,8 @@ public partial class Controller : Window
                 || RenderingMode.SelectedIndex != (int)viewport.Mode
                 || !string.Equals(Resolution.Text.Trim(), $"{viewport.Width}x{viewport.Height}", StringComparison.OrdinalIgnoreCase)
                 || Fit.SelectedIndex != (int)viewport.Fit;
-        DirtyBadge.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        if (!showingSettings)
+            DrawerTitle.Text = dirty ? $"Panel {slot + 1} *" : $"Panel {slot + 1}";
     }
 
     void UpdateControlStates()
@@ -909,7 +916,9 @@ public partial class Controller : Window
             wall != null
             && profile.Panels.Any(p => p.Slot >= g.Count)
             && !Confirm(
-                "This grid deactivates live panels outside its bounds. Preserve their assignments and continue?"
+                "This grid deactivates live panels outside its bounds. Preserve their assignments and continue?",
+                "Change grid layout",
+                "Continue"
             )
         )
         {
@@ -1082,16 +1091,20 @@ public partial class Controller : Window
                     {
                         HorizontalAlignment = HorizontalAlignment.Right,
                         VerticalAlignment = VerticalAlignment.Top,
-                        Margin = new Thickness(6),
-                        Padding = new Thickness(6, 2, 6, 2),
-                        CornerRadius = new CornerRadius(4),
-                        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xE6, 0x25, 0x63, 0xEB)),
-                        Child = new TextBlock
+                        Margin = new Thickness(7),
+                        Width = 22,
+                        Height = 22,
+                        CornerRadius = new CornerRadius(6),
+                        Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xB8, 0x09, 0x09, 0x0C)),
+                        ToolTip = "Focused on display",
+                        Child = new PackIconLucide
                         {
-                            Text = "Focused",
-                            FontSize = 10,
-                            FontWeight = FontWeights.Medium,
+                            Kind = PackIconLucideKind.Maximize2,
+                            Width = 11,
+                            Height = 11,
                             Foreground = System.Windows.Media.Brushes.White,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
                         },
                     });
                 }
@@ -1396,7 +1409,7 @@ public partial class Controller : Window
 
     void ClearClick(object s, RoutedEventArgs e)
     {
-        if (Model is { } p && Confirm("Clear this panel assignment?"))
+        if (Model is { } p && Confirm("Clear this panel assignment?", "Clear panel", "Clear", destructive: true))
         {
             profile.Panels.Remove(p);
             wall?.Sync();
@@ -1644,14 +1657,32 @@ public partial class Controller : Window
                     ShowInTaskbar = false,
                     ShowActivated = false,
                     Topmost = true,
-                    Background = System.Windows.Media.Brushes.Black,
-                    Content = new TextBlock
+                    Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x07, 0x07, 0x08)),
+                    FontFamily = TryFindResource("FontUI") as System.Windows.Media.FontFamily ?? FontFamily,
+                    Content = new Grid
                     {
-                        Text = d.ToString(),
-                        Foreground = System.Windows.Media.Brushes.White,
-                        TextWrapping = TextWrapping.Wrap,
-                        FontSize = 26,
-                        Margin = new Thickness(16),
+                        Children =
+                        {
+                            new Border
+                            {
+                                HorizontalAlignment = HorizontalAlignment.Center,
+                                VerticalAlignment = VerticalAlignment.Center,
+                                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x15, 0x15, 0x1A)),
+                                BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x26, 0x26, 0x2E)),
+                                BorderThickness = new Thickness(1),
+                                CornerRadius = new CornerRadius(14),
+                                Padding = new Thickness(32, 22, 32, 22),
+                                Child = new TextBlock
+                                {
+                                    Text = d.ToString(),
+                                    Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xF4, 0xF4, 0xF5)),
+                                    TextWrapping = TextWrapping.Wrap,
+                                    FontSize = 24,
+                                    FontWeight = FontWeights.Normal,
+                                    TextAlignment = TextAlignment.Center,
+                                },
+                            },
+                        },
                     },
                 };
                 identifiers.Add(w);
@@ -1746,7 +1777,7 @@ public partial class Controller : Window
     void DeleteProfile(Choice c) =>
         Guard(() =>
         {
-            if (Confirm($"Delete {c.Name} and its backup?"))
+            if (Confirm($"Delete {c.Name} and its backup?", "Delete layout", "Delete", destructive: true))
             {
                 store.Delete(c.Id);
                 if (profile.Id == c.Id)
@@ -1789,7 +1820,10 @@ public partial class Controller : Window
     {
         if (
             !Confirm(
-                "Stop the wall and clear all shared browser data? All dashboard sessions may sign out."
+                "Stop the wall and clear all shared browser data? All dashboard sessions may sign out.",
+                "Clear browser data",
+                "Clear data",
+                destructive: true
             )
         )
             return;
