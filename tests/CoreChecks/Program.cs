@@ -178,6 +178,34 @@ try
         throw new Exception("duplicate accepted");
     }
     catch (InvalidDataException) { }
+
+    // High-FPS and RenderScale effective resolution checks
+    var uhd = new DesktopViewport { Width = 3840, Height = 2160 };
+    Check(uhd.EffectiveSize(1920, 1080, false, 100) == (3840, 2160), "standard mode preserves logical resolution");
+    Check(uhd.EffectiveSize(1920, 1080, true, 100) == (1920, 1080), "high-FPS caps 4K desktop to 1:1 4K quadrant");
+    Check(uhd.EffectiveSize(1920, 1080, true, 75) == (1440, 810), "75% render scale reduces 4K quadrant to 1440x810");
+    Check(uhd.EffectiveSize(1280, 720, true, 67) == (1280, 720), "3x3 4K tile never drops below 1280x720 sharpness floor");
+    Check(uhd.EffectiveSize(960, 540, true, 100) == (1280, 720), "high-FPS respects 1280x720 desktop breakpoint floor");
+    var perfProfile = new Profile { Name = "Perf", PerformanceMode = true, RenderScalePercent = 75, RecycleHours = 6 };
+    store.Save(perfProfile);
+    var loadedPerf = store.Load(perfProfile.Id);
+    Check(loadedPerf.PerformanceMode && loadedPerf.RenderScalePercent == 75 && loadedPerf.RecycleHours == 6,
+        "performanceMode, renderScalePercent, and recycleHours persist in saved profiles");
+    perfProfile.RenderScalePercent = 30;
+    try
+    {
+        perfProfile.Validate();
+        throw new Exception("too-low renderScalePercent accepted");
+    }
+    catch (InvalidDataException) { }
+    perfProfile.RenderScalePercent = 100;
+    perfProfile.RecycleHours = -1;
+    try
+    {
+        perfProfile.Validate();
+        throw new Exception("negative recycleHours accepted");
+    }
+    catch (InvalidDataException) { }
 }
 finally
 {

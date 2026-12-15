@@ -26,6 +26,9 @@ public sealed class Profile
     public double? Inches { get; set; }
     public bool AutoResume { get; set; }
     public bool AutoStart { get; set; }
+    public bool PerformanceMode { get; set; }
+    public int RenderScalePercent { get; set; } = 100;
+    public int RecycleHours { get; set; }
     public GridSize Layout { get; set; } = new(2, 2);
     public List<Panel> Panels { get; set; } = [];
 
@@ -46,6 +49,8 @@ public sealed class Profile
             || string.IsNullOrWhiteSpace(Name)
             || !GridSize.Presets.Contains(Layout)
             || Inches is <= 0 or > 1000
+            || RenderScalePercent is < 50 or > 100
+            || RecycleHours is < 0 or > 168
             || Panels is null
             || Panels.Count > 9
         )

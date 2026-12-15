@@ -33,6 +33,8 @@ try {
     Edit 'PanelName' 'Fixture one'
     Edit 'Startup' 'http://127.0.0.1:8765/?panel=1'
     Edit 'Zoom' '75'
+    $adv = Wait-For { Find-Control $name 'Advanced' } 'Advanced expander'
+    $adv.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Edit 'Resolution' '1600x900'
     Click 'Apply assignment'
     Edit 'ProfileName' 'CI acceptance fixture'
@@ -66,7 +68,8 @@ try {
     Click 'Zoom out'
     Assert-Zoom '75'
     Edit 'Zoom' '125'
-    Click 'Apply zoom'
+    (Find-Control $id 'Zoom').SetFocus()
+    (New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')
     Assert-Zoom '125'
     Click 'Reset zoom'
     Assert-Zoom '100'

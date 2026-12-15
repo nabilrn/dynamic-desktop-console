@@ -165,7 +165,10 @@ internal sealed class Wall : Window
         int slot = p.Slot!.Value;
         var t = new BrowserTile(p, session,
             () => { if (!closing && placed) changed(); },
-            () => { if (!closing && placed) selected(slot); }, Recover);
+            () => { if (!closing && placed) selected(slot); }, Recover,
+            () => profile.PerformanceMode,
+            () => profile.RecycleHours,
+            () => profile.RenderScalePercent);
         tiles.Add(slot, t);
         canvas.Children.Add(t.Surface);
         _ = t.Start();
@@ -230,6 +233,19 @@ internal sealed class Wall : Window
             tile.Reload();
     }
 
+    public int ReloadOthersToStartup(int exceptSlot)
+    {
+        int count = 0;
+        foreach (var (slot, tile) in tiles.OrderBy(kv => kv.Key))
+        {
+            if (slot == exceptSlot)
+                continue;
+            tile.Go(tile.Model.StartupUrl);
+            count++;
+        }
+        return count;
+    }
+
     public void FocusPanel(int? slot)
     {
         FocusSlot =
@@ -245,8 +261,9 @@ internal sealed class Wall : Window
         foreach (var (slot, t) in tiles)
         {
             var b = FocusSlot == slot ? bounds : profile.Layout.Tile(bounds, slot);
-            t.Surface.Visibility =
-                FocusSlot == null || FocusSlot == slot ? Visibility.Visible : Visibility.Collapsed;
+            bool hidden = FocusSlot != null && FocusSlot != slot;
+            t.Surface.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            t.SetOccluded(hidden);
             Canvas.SetLeft(t.Surface, b.X / dpi.DpiScaleX);
             Canvas.SetTop(t.Surface, b.Y / dpi.DpiScaleY);
             t.Surface.Width = b.Width / dpi.DpiScaleX;
