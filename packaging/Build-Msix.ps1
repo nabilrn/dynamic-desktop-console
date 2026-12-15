@@ -4,9 +4,9 @@ Builds a self-contained x64 MSIX package for Microsoft Store submission or local
 #>
 param(
     [string]$Version = "",
-    [string]$PackageIdentity = "DynamicDesktopConsole",
-    [string]$Publisher = "CN=DynamicDesktopConsole",
-    [string]$PublisherDisplayName = "Dynamic Desktop Console",
+    [string]$PackageIdentity = "Nabilrn.DynamicDesktopConsole",
+    [string]$Publisher = "CN=CAF24D94-72B4-4D11-A38A-43BBCD3985A5",
+    [string]$PublisherDisplayName = "Nabilrn",
     [string]$OutputDir = "artifacts"
 )
 

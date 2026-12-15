@@ -106,9 +106,9 @@ jobs:
           STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
           STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
         run: |
-          $identity = if ($env:STORE_PACKAGE_IDENTITY) { $env:STORE_PACKAGE_IDENTITY } else { 'DynamicDesktopConsole' }
-          $publisher = if ($env:STORE_PUBLISHER) { $env:STORE_PUBLISHER } else { 'CN=DynamicDesktopConsole' }
-          $display = if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $env:STORE_PUBLISHER_DISPLAY_NAME } else { 'Dynamic Desktop Console' }
+          $identity = if ($env:STORE_PACKAGE_IDENTITY) { $env:STORE_PACKAGE_IDENTITY } else { 'Nabilrn.DynamicDesktopConsole' }
+          $publisher = if ($env:STORE_PUBLISHER) { $env:STORE_PUBLISHER } else { 'CN=CAF24D94-72B4-4D11-A38A-43BBCD3985A5' }
+          $display = if ($env:STORE_PUBLISHER_DISPLAY_NAME) { $env:STORE_PUBLISHER_DISPLAY_NAME } else { 'Nabilrn' }
           ./packaging/Build-Msix.ps1 `
             -Version $env:APP_VERSION `
             -PackageIdentity $identity `
