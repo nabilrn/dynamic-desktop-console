@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
@@ -583,6 +584,8 @@ internal sealed class BrowserTile : IDisposable
         this.performanceMode = performanceMode ?? (() => false);
         this.recycleHours = recycleHours ?? (() => 0);
         this.renderScalePercent = renderScalePercent ?? (() => 100);
+        NetworkChange.NetworkAvailabilityChanged += NetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged += NetworkAddressChanged;
         title.Click += (_, _) => select();
         chrome.Children.Add(title);
         void Control(string label, Action action)
@@ -870,6 +873,33 @@ internal sealed class BrowserTile : IDisposable
             SetResponseHook(core, false);
     }
 
+    void NetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (e.IsAvailable)
+            QueueNetworkRecovery("availability restored");
+    }
+
+    void NetworkAddressChanged(object? sender, EventArgs e) =>
+        QueueNetworkRecovery("network address changed");
+
+    void QueueNetworkRecovery(string reason)
+    {
+        if (dead || Surface.Dispatcher.HasShutdownStarted || Surface.Dispatcher.HasShutdownFinished)
+            return;
+        Surface.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (dead || scheduledGet == null || Auth || State != "Navigation Failed")
+                return;
+            // A network event may accelerate a transient retry, but never override
+            // an origin server's explicit Retry-After instruction.
+            DateTime now = DateTime.UtcNow;
+            due = retryAfter > now ? retryAfter : now;
+            Diagnostics.Write("network-recovery", $"{Model.Id} {reason} attempt={retries.Attempts}");
+            changed();
+        }));
+    }
+
+    internal void NotifyNetworkRestored() => QueueNetworkRecovery("network restored");
     void ScheduleRefresh() =>
         refreshDue = DateTime.UtcNow.AddSeconds((double)Model.RefreshSeconds + Model.Home);
 
@@ -1155,6 +1185,8 @@ internal sealed class BrowserTile : IDisposable
             return;
         dead = true;
         timer.Stop();
+        NetworkChange.NetworkAvailabilityChanged -= NetworkAvailabilityChanged;
+        NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
         scheduledGet = null;
         knownGet = null;
         requestedGet = null;
