@@ -28,42 +28,32 @@ internal sealed class BrowserSession(Window owner, string? dataDirectory = null)
     public Task<CoreWebView2Environment> Environment()
     {
         if (environment is null || environment.IsFaulted)
-            environment = CreateEnvironmentAsync(
-                dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2")
+        {
+            var options = new CoreWebView2EnvironmentOptions(
+                additionalBrowserArguments:
+                    "--disable-features=ProcessPerSiteUpToMainFrameThreshold " +
+                    "--enable-gpu-rasterization " +
+                    "--enable-zero-copy " +
+                    "--disable-smooth-scrolling " +
+                    "--num-raster-threads=1 " +
+                    "--js-flags=--max-old-space-size=384"
             );
+            environment = CoreWebView2Environment.CreateAsync(
+                null,
+                dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2"),
+                options
+            );
+        }
         return environment;
     }
 
-    static async Task<CoreWebView2Environment> CreateEnvironmentAsync(string dir)
+    public Task<CoreWebView2Environment> FallbackToDefaultEnvironment()
     {
-        const int ErrorInvalidState = unchecked((int)0x8007139F);
-        var options = new CoreWebView2EnvironmentOptions(
-            additionalBrowserArguments:
-                "--disable-features=ProcessPerSiteUpToMainFrameThreshold " +
-                "--enable-gpu-rasterization " +
-                "--enable-zero-copy " +
-                "--disable-smooth-scrolling " +
-                "--num-raster-threads=1 " +
-                "--js-flags=--max-old-space-size=384"
+        environment = CoreWebView2Environment.CreateAsync(
+            null,
+            dataDirectory ?? Path.Combine(ConsoleApp.Root, "webview2")
         );
-        try
-        {
-            return await CoreWebView2Environment.CreateAsync(null, dir, options);
-        }
-        catch (System.Runtime.InteropServices.COMException ex) when (ex.HResult == ErrorInvalidState)
-        {
-            // A stock WebView2 process (e.g. comparison ProbeWindow) may still be exiting on this
-            // shared user data folder with default options; retry briefly, then attach cleanly.
-            await Task.Delay(400);
-            try
-            {
-                return await CoreWebView2Environment.CreateAsync(null, dir, options);
-            }
-            catch (System.Runtime.InteropServices.COMException ex2) when (ex2.HResult == ErrorInvalidState)
-            {
-                return await CoreWebView2Environment.CreateAsync(null, dir);
-            }
-        }
+        return environment;
     }
 
     public void CloseDialogs()
@@ -633,7 +623,26 @@ internal sealed class BrowserTile : IDisposable
             {
                 var env = await session.Environment();
                 ct.ThrowIfCancellationRequested();
-                await view.EnsureCoreWebView2Async(env);
+                try
+                {
+                    await view.EnsureCoreWebView2Async(env);
+                }
+                catch (System.Runtime.InteropServices.COMException) when (!dead && !ct.IsCancellationRequested)
+                {
+                    // Another WebView2 process (e.g. stock ProbeWindow) may still be exiting or holding
+                    // the shared user data folder with default options; retry briefly, then attach cleanly.
+                    await Task.Delay(500, ct);
+                    try
+                    {
+                        await view.EnsureCoreWebView2Async(env);
+                    }
+                    catch (System.Runtime.InteropServices.COMException) when (!dead && !ct.IsCancellationRequested)
+                    {
+                        env = await session.FallbackToDefaultEnvironment();
+                        ct.ThrowIfCancellationRequested();
+                        await view.EnsureCoreWebView2Async(env);
+                    }
+                }
                 ct.ThrowIfCancellationRequested();
                 var core = view.CoreWebView2;
                 session.Secure(core, true, () => Trace,
