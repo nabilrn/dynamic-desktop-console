@@ -32,19 +32,21 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowRect, IsZoomed, KillTimer, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    GetWindowRect, IsZoomed, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, HWND_BOTTOM, ICON_BIG, ICON_SMALL, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED,
-    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE,
-    WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_APP, WM_DESTROY,
+    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON,
+    WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const STUDIO_HTML: &str = include_str!("../ui/studio.html");
 const TELEMETRY_TIMER_ID: usize = 1001;
 const PREVIEW_TIMER_ID: usize = 1002;
+const CMD_RETRY_TIMER_ID: usize = 1003;
+const WM_APP_CMD: u32 = WM_APP + 1;
 const RESIZE_BORDER_PX: i32 = 6;
 
 struct AppState {
@@ -324,7 +326,19 @@ fn sync_wall_safe(app: &Rc<RefCell<AppState>>, notice: Option<&str>, clear_thumb
     }
 }
 
-fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
+/// CRITICAL WebView2 re-entrancy rule:
+/// NEVER run nested Win32 message loops (`pump_until` / `CreateCoreWebView2Controller` / `ShowWindow`)
+/// synchronously inside `WebMessageReceived`! Doing so blocks WebView2's COM STA IPC queue and causes
+/// `CreateCoreWebView2Controller` to time out after 20s. Posting `WM_APP_CMD` returns immediately to
+/// WebView2 and executes the command on the top-level Win32 message loop (like C# `Dispatcher.BeginInvoke`).
+fn enqueue_web_command(hwnd: HWND, raw_json: String) {
+    PENDING_CMDS.with(|q| q.borrow_mut().push_back(raw_json));
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_APP_CMD, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn drain_pending_commands(app: &Rc<RefCell<AppState>>) {
     let already_running = CMD_RUNNING.with(|c| {
         if c.get() {
             true
@@ -334,13 +348,20 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         }
     });
     if already_running {
-        PENDING_CMDS.with(|q| q.borrow_mut().push_back(raw_json.to_string()));
         return;
     }
 
-    handle_command_inner(app, raw_json);
-
     loop {
+        // Never spin if an outer borrow (e.g. eval_js in tests) is active; schedule a 25ms retry timer.
+        if app.try_borrow_mut().is_err() {
+            if let Ok(st) = app.try_borrow() {
+                let hwnd = st.hwnd;
+                unsafe {
+                    let _ = SetTimer(Some(hwnd), CMD_RETRY_TIMER_ID, 25, None);
+                }
+            }
+            break;
+        }
         let next = PENDING_CMDS.with(|q| q.borrow_mut().pop_front());
         match next {
             Some(cmd_json) => handle_command_inner(app, &cmd_json),
@@ -348,6 +369,11 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         }
     }
     CMD_RUNNING.with(|c| c.set(false));
+}
+
+fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
+    PENDING_CMDS.with(|q| q.borrow_mut().push_back(raw_json.to_string()));
+    drain_pending_commands(app);
 }
 
 fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
@@ -1491,6 +1517,13 @@ unsafe extern "system" fn main_wnd_proc(
             sync_controller_bounds(hwnd);
             res
         }
+        WM_APP_CMD => {
+            let app_opt = APP.with(|cell| cell.borrow().clone());
+            if let Some(app) = app_opt {
+                drain_pending_commands(&app);
+            }
+            LRESULT(0)
+        }
         WM_TIMER => {
             let app_opt = APP.with(|cell| cell.borrow().clone());
             if let Some(app) = app_opt {
@@ -1498,6 +1531,9 @@ unsafe extern "system" fn main_wnd_proc(
                     handle_telemetry_tick(&app);
                 } else if wparam.0 == PREVIEW_TIMER_ID {
                     handle_preview_tick(&app);
+                } else if wparam.0 == CMD_RETRY_TIMER_ID {
+                    let _ = KillTimer(Some(hwnd), CMD_RETRY_TIMER_ID);
+                    drain_pending_commands(&app);
                 }
             }
             LRESULT(0)
@@ -1727,6 +1763,45 @@ fn run_smoke_test() -> Result<(), String> {
     if studio_app.borrow().profiles.len() < 2 {
         return Err("saveProfileCopy did not create second saved profile".into());
     }
+
+    // Regression test: real JS `postMessage({ cmd: "goLive" })` via WebMessageReceived -> PostMessageW(WM_APP_CMD)
+    // must create all 4 wall WebView2 controllers cleanly without COM STA IPC deadlock!
+    {
+        studio_app
+            .borrow()
+            .controller
+            .on_web_message(move |msg| enqueue_web_command(studio_hwnd, msg))
+            .map_err(|e| e.to_string())?;
+        studio_app
+            .borrow()
+            .controller
+            .navigate_html("<!doctype html><html><body>ok</body></html>")
+            .map_err(|e| e.to_string())?;
+    }
+    pump_for(Duration::from_millis(300));
+    let go_js = format!(
+        "window.chrome.webview.postMessage({})",
+        json!({ "cmd": "goLive", "displayId": target.id, "allowPrimary": true })
+    );
+    studio_app
+        .borrow()
+        .controller
+        .eval_js(&go_js, Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+    let wall_started = pump_until(Duration::from_secs(12), || {
+        studio_app.try_borrow().is_ok_and(|s| s.wall.is_some())
+    });
+    if !wall_started {
+        APP.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+        unsafe {
+            let _ = DestroyWindow(studio_hwnd);
+        }
+        return Err("WebMessageReceived -> goLive failed to start wall (IPC deadlock regression)".into());
+    }
+    handle_command(&studio_app, r#"{"cmd":"stopWall"}"#);
+    pump_for(Duration::from_millis(200));
 
     // Test maximize + restore WebView2 bounds sync
     handle_command(&studio_app, r#"{"cmd":"winMax"}"#);
@@ -1986,10 +2061,9 @@ fn run_ui_audit(out_dir: &Path) -> Result<(), String> {
     }));
 
     {
-        let app_cb = app.clone();
         app.borrow()
             .controller
-            .on_web_message(move |msg| handle_command(&app_cb, &msg))
+            .on_web_message(move |msg| enqueue_web_command(hwnd, msg))
             .map_err(|e| e.to_string())?;
         app.borrow()
             .controller
@@ -2306,10 +2380,9 @@ fn main() {
     }));
 
     {
-        let app_cb = app.clone();
         app.borrow()
             .controller
-            .on_web_message(move |msg| handle_command(&app_cb, &msg))
+            .on_web_message(move |msg| enqueue_web_command(hwnd, msg))
             .expect("bind web message");
         app.borrow()
             .controller
