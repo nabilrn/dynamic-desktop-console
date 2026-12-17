@@ -240,6 +240,20 @@
   .diag-table td { padding: 8px; border-bottom: 1px solid #1a1a22; color: var(--text-sec); vertical-align: top; }
   .diag-wrap { max-height: 320px; overflow-y: auto; }
 
+  .err-box { display: none; font-size: 11.5px; line-height: 1.45; color: #f0a5ab; background: rgba(229, 83, 83, 0.07); border: 1px solid rgba(229, 83, 83, 0.2); border-radius: 7px; padding: 7px 9px; word-break: break-word; white-space: pre-wrap; user-select: text; }
+  .err-box.show { display: block; }
+  .tile-status { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .icon-btn.alert { color: #f87171; }
+  .log-box { background: #0c0c10; border: 1px solid var(--border); border-radius: 8px; max-height: 380px; min-height: 180px; overflow: auto; padding: 6px 0; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; }
+  .log-box, .log-box * { user-select: text; }
+  .log-line { display: grid; grid-template-columns: 64px 96px 1fr; gap: 10px; padding: 3px 12px; color: var(--text-sec); }
+  .log-line:hover { background: #14141a; }
+  .log-line .t { color: #5f6475; }
+  .log-line .k { color: #8b93a7; }
+  .log-line .d { word-break: break-word; white-space: pre-wrap; }
+  .log-line.err .k, .log-line.err .d { color: #f0a5ab; }
+  .log-empty { padding: 14px 12px; color: var(--muted); }
+
   .spin { animation: spin 0.9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
@@ -320,6 +334,9 @@
           <button class="icon-btn" id="refreshBtn" title="Refresh displays and previews">
             <svg id="refreshIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
           </button>
+          <button class="icon-btn" id="debugBtn" title="Debug log">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+          </button>
           <div class="sep"></div>
           <button class="icon-btn" id="restoreGridBtn" title="Restore grid (Esc)" style="display:none;">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
@@ -386,6 +403,7 @@
           <span class="sec-title">Live controls</span>
           <span class="hint-muted" id="liveHint">Standby</span>
         </div>
+        <div class="err-box" id="liveErrBox"></div>
 
         <div class="row">
           <input type="text" id="liveUrlInput" placeholder="Go to URL… (Ctrl+L)" style="flex:1;" />
@@ -492,6 +510,7 @@
 
         <div class="hairline"></div>
 
+        <button class="btn-ghost" id="debugLogBtn">Debug log</button>
         <button class="btn-ghost" id="connDiagBtn">Connection diagnostics</button>
         <button class="btn-ghost" id="exportDiagBtn">Export diagnostics JSON</button>
         <button class="btn-danger-ghost" id="clearDataBtn">Clear shared browser data</button>
@@ -535,6 +554,23 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="debugModal">
+    <div class="modal wide">
+      <div class="modal-head">
+        <div class="modal-title">Debug log</div>
+        <button class="icon-btn" id="closeDebugBtn">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="log-box" id="debugRows"></div>
+      <div class="modal-actions">
+        <button class="btn-outline" id="debugClearBtn">Clear</button>
+        <button class="btn-outline" id="debugFolderBtn">Open logs folder</button>
+        <button class="pill-primary" id="debugDoneBtn">Done</button>
+      </div>
+    </div>
+  </div>
+
   <div class="cselect-menu" id="globalMenu"></div>
 
 <script>
@@ -560,6 +596,8 @@ const state = {
   selectedDisplayId: '',
   pendingCerts: [],
   activeCertId: null,
+  debugLog: [],
+  unseenErrors: false,
 };
 
 function send(cmd, payload = {}) {
@@ -968,12 +1006,15 @@ function render(forceFormSync = false) {
     const tile = document.createElement('button');
     tile.className = 'tile' + (state.selectedSlot === i && state.drawerMode === 'panel' ? ' selected' : '');
     const idx = String(i + 1).padStart(2, '0');
-    const thumb = state.showPreviews && panel ? state.thumbs[panel.startupUrl] : null;
+    const tileErr = !!(ts && (ts.state === 'Offline' || ts.state === 'Crashed' || ts.state === 'Auth required'));
+    const thumb = state.showPreviews && panel && !tileErr ? state.thumbs[panel.startupUrl] : null;
     const isFocused = state.wallLive && state.focusSlot === i;
     const statusText = ts
-      ? (ts.httpStatus ? `${ts.state} · ${ts.httpStatus}` : ts.state)
+      ? (tileErr && ts.errorText
+          ? `${ts.state} · ${ts.errorText}`
+          : (ts.httpStatus ? `${ts.state} · ${ts.httpStatus}` : ts.state))
       : (panel ? 'Configured' : 'Click to assign URL');
-    const errClass = ts && (ts.state === 'Offline' || ts.state === 'Crashed' || ts.state === 'Auth required') ? 'tile-state-err' : 'tile-state-ok';
+    const errClass = tileErr ? 'tile-state-err' : 'tile-state-ok';
     const focusMark = isFocused ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:4px;opacity:0.85;"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/></svg>' : '';
 
     if (thumb) {
@@ -996,7 +1037,7 @@ function render(forceFormSync = false) {
           <span class="tile-dim">${Math.round((panel.zoom || 1) * 100)}%</span>
         </div>
         <div class="tile-sub">${escapeHtml(shortUrl)}</div>
-        <div class="tile-bot"><span class="tile-dim ${errClass}">${escapeHtml(statusText)}</span></div>`;
+        <div class="tile-bot"><span class="tile-status ${errClass}" title="${escapeHtml(statusText)}">${escapeHtml(statusText)}</span></div>`;
     } else {
       tile.innerHTML = `
         <div class="tile-top"><span class="tile-dim"><span class="tile-idx">${idx}</span>Empty</span></div>
@@ -1038,6 +1079,13 @@ function render(forceFormSync = false) {
     document.getElementById('liveHint').textContent = ts
       ? (ts.httpStatus ? `${ts.state} · HTTP ${ts.httpStatus}` : ts.state)
       : 'Standby';
+    const errBox = document.getElementById('liveErrBox');
+    if (ts && ts.errorText) {
+      errBox.textContent = `${ts.state}: ${ts.errorText}` + (ts.currentUrl ? `\n${ts.currentUrl}` : '');
+      errBox.classList.add('show');
+    } else {
+      errBox.classList.remove('show');
+    }
     if (forceFormSync || !state.formDirty) {
       populatePanelForm();
     } else if (document.activeElement !== document.getElementById('liveUrlInput')) {
@@ -1260,10 +1308,58 @@ document.getElementById('clearDataBtn').onclick = () => {
   });
 };
 
+// ---------- Debug Log ----------
+function isErrKind(k) { return k === 'display' || /error|tls/.test(k || ''); }
+function fmtTime(utc) {
+  const d = new Date(utc);
+  return isNaN(d) ? '' : d.toLocaleTimeString([], { hour12: false });
+}
+function renderDebugLog() {
+  const box = document.getElementById('debugRows');
+  if (!state.debugLog.length) {
+    box.innerHTML = '<div class="log-empty">No events yet.</div>';
+    return;
+  }
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+  box.innerHTML = state.debugLog.map(e =>
+    `<div class="log-line${isErrKind(e.kind) ? ' err' : ''}"><span class="t">${escapeHtml(fmtTime(e.utc))}</span><span class="k">${escapeHtml(e.kind)}</span><span class="d">${escapeHtml(e.detail)}</span></div>`
+  ).join('');
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+function updateDebugBtn() {
+  const b = document.getElementById('debugBtn');
+  b.classList.toggle('alert', state.unseenErrors);
+  b.title = state.unseenErrors ? 'Debug log · new errors' : 'Debug log';
+}
+function openDebugModal() {
+  state.unseenErrors = false;
+  updateDebugBtn();
+  document.getElementById('debugModal').classList.add('open');
+  renderDebugLog();
+  const box = document.getElementById('debugRows');
+  box.scrollTop = box.scrollHeight;
+}
+function closeDebugModal() {
+  document.getElementById('debugModal').classList.remove('open');
+}
+document.getElementById('debugBtn').onclick = openDebugModal;
+document.getElementById('debugLogBtn').onclick = openDebugModal;
+document.getElementById('closeDebugBtn').onclick = closeDebugModal;
+document.getElementById('debugDoneBtn').onclick = closeDebugModal;
+document.getElementById('debugFolderBtn').onclick = () => send('openLogsFolder');
+document.getElementById('debugClearBtn').onclick = () => {
+  state.debugLog = [];
+  send('clearDebugLog');
+  renderDebugLog();
+};
+
 // Keyboard shortcuts (exact C# parity!)
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (activeSelectCtrl) { closeSelectMenu(); return; }
+    if (document.getElementById('debugModal').classList.contains('open')) {
+      closeDebugModal(); return;
+    }
     if (document.getElementById('diagModal').classList.contains('open')) {
       document.getElementById('diagModal').classList.remove('open'); return;
     }
@@ -1328,6 +1424,18 @@ if (window.chrome && window.chrome.webview) {
         btn.innerHTML = msg.maximized
           ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="13" height="13" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
           : '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="16" height="16" x="4" y="4" rx="2"/></svg>';
+      }
+    } else if (msg.type === 'debugLog') {
+      state.debugLog = msg.entries || [];
+      if (document.getElementById('debugModal').classList.contains('open')) renderDebugLog();
+    } else if (msg.type === 'debugEvent' && msg.entry) {
+      state.debugLog.push(msg.entry);
+      if (state.debugLog.length > 300) state.debugLog.shift();
+      if (document.getElementById('debugModal').classList.contains('open')) {
+        renderDebugLog();
+      } else if (isErrKind(msg.entry.kind)) {
+        state.unseenErrors = true;
+        updateDebugBtn();
       }
     } else if (msg.type === 'certPrompt' && msg.cert) {
       state.pendingCerts.push(msg.cert);

@@ -67,6 +67,8 @@ struct AppState {
     preview_cancel: Arc<AtomicBool>,
     live_preview_cursor: usize,
     auto_resume_target: Option<String>,
+    debug_log: VecDeque<Value>,
+    last_tile_states: HashMap<i32, String>,
 }
 
 thread_local! {
@@ -135,6 +137,59 @@ fn save_preview_disk(root: &Path, url: &str, zoom: f64, jpeg_bytes: &[u8]) {
         let dst = dir.join(format!("{}.jpg", preview_cache_key(url, zoom)));
         let _ = fs::write(dst, jpeg_bytes);
     }
+}
+
+/// Returns (`ISO-8601 UTC timestamp`, `YYYYMMDD`) without extra dependencies.
+fn utc_now_parts() -> (String, String) {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let ms = d.subsec_millis();
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    (
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+            sod / 3600,
+            (sod % 3600) / 60,
+            sod % 60
+        ),
+        format!("{year:04}{month:02}{day:02}"),
+    )
+}
+
+/// Records a debug event: appends to `%LOCALAPPDATA%\DynamicDesktopConsole\logs\YYYYMMDD.jsonl`
+/// (same format as C# v1.0.0), keeps a 300-entry ring buffer, and streams it live to the Studio UI.
+fn log_event(st: &mut AppState, kind: &str, detail: &str) {
+    let (utc, day) = utc_now_parts();
+    let entry = json!({ "utc": utc, "kind": kind, "detail": detail });
+    let dir = st.root.join("logs");
+    if fs::create_dir_all(&dir).is_ok() {
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{day}.jsonl")))
+        {
+            let _ = writeln!(f, "{entry}");
+        }
+    }
+    st.debug_log.push_back(entry.clone());
+    while st.debug_log.len() > 300 {
+        st.debug_log.pop_front();
+    }
+    let _ = st
+        .controller
+        .post_web_message_json(&json!({ "type": "debugEvent", "entry": entry }).to_string());
 }
 
 fn arm_preview_timer(hwnd: HWND) {
@@ -259,12 +314,11 @@ fn sync_wall_safe(app: &Rc<RefCell<AppState>>, notice: Option<&str>, clear_thumb
             }
             match res {
                 Ok(()) => push_state(st, notice, clear_thumbs, force_form_sync),
-                Err(e) => push_state(
-                    st,
-                    Some(&format!("Wall sync warning: {e}")),
-                    clear_thumbs,
-                    force_form_sync,
-                ),
+                Err(e) => {
+                    let note = format!("Wall sync error: {e}");
+                    log_event(st, "error", &note);
+                    push_state(st, Some(&note), clear_thumbs, force_form_sync);
+                }
             }
         }
     }
@@ -311,6 +365,10 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         "init" => {
             enqueue_standby_previews(st, false);
             push_state(st, Some(""), false, true);
+            let entries: Vec<Value> = st.debug_log.iter().cloned().collect();
+            let _ = st.controller.post_web_message_json(
+                &json!({ "type": "debugLog", "entries": entries }).to_string(),
+            );
             let tel = st.sampler.sample();
             let _ = st.controller.post_web_message_json(
                 &json!({ "type": "telemetry", "telemetry": tel }).to_string(),
@@ -810,6 +868,14 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             st.preview_cancel.store(true, Ordering::Relaxed);
             st.preview_queue.clear();
             stop_preview_timer(st.hwnd);
+            let label = target.label();
+            let panel_count = st.active.panels.iter().filter(|p| p.slot.is_some()).count();
+            log_event(
+                st,
+                "wall",
+                &format!("Starting wall on {label} with {panel_count} panel(s)"),
+            );
+            st.last_tile_states.clear();
             st.wall_busy = true;
             let old_wall = st.wall.take();
             let env = st.env.clone();
@@ -843,9 +909,13 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                                 &json!({ "type": "certPrompt", "cert": cert }).to_string(),
                             );
                         }
+                        log_event(st2, "wall", "Wall is live.");
                         push_state(st2, Some("Wall is live."), false, false);
                     }
-                    Err(msg) => push_state(st2, Some(&msg), false, false),
+                    Err(msg) => {
+                        log_event(st2, "error", &msg);
+                        push_state(st2, Some(&msg), false, false);
+                    }
                 }
             } else if let Ok(wall) = started {
                 wall.close();
@@ -855,6 +925,8 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             st.auto_resume_target = None;
             st.preview_cancel.store(false, Ordering::Relaxed);
             let old = st.wall.take();
+            st.last_tile_states.clear();
+            log_event(st, "wall", "Wall stopped by user.");
             push_state(st, Some("Wall stopped."), false, false);
             drop(guard);
             if let Some(wall) = old {
@@ -974,6 +1046,7 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     } else {
                         "TLS certificate rejected."
                     };
+                    log_event(st, "tls", note);
                     push_state(st, Some(note), false, false);
                 }
             }
@@ -1025,6 +1098,7 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             st.thumbs.clear();
             let _ = fs::remove_dir_all(st.root.join("previews"));
             st.controller.clear_certificate_approvals();
+            log_event(st, "wall", "Cleared shared browser data and TLS approvals.");
             let _ = st.controller.call_cdp_fire_and_forget(
                 "Storage.clearDataForOrigin",
                 r#"{"origin":"*","storageTypes":"all"}"#,
@@ -1035,6 +1109,14 @@ fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 true,
                 false,
             );
+        }
+        "openLogsFolder" => {
+            let dir = st.root.join("logs");
+            let _ = fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        }
+        "clearDebugLog" => {
+            st.debug_log.clear();
         }
         _ => {}
     }
@@ -1150,6 +1232,7 @@ fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
         if let Ok(mut g2) = app.try_borrow_mut() {
             let st2 = &mut *g2;
             st2.wall_busy = false;
+            st2.last_tile_states.clear();
             st2.displays = read_displays();
             let note = if st2.active.auto_resume {
                 st2.auto_resume_target = Some(target_id);
@@ -1157,6 +1240,7 @@ fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
             } else {
                 "Display changed — wall stopped safely."
             };
+            log_event(st2, "display", note);
             push_state(st2, Some(note), false, false);
         }
         return;
@@ -1183,6 +1267,11 @@ fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
         st2.wall_busy = false;
         st2.wall = Some(wall);
         for cert in certs {
+            log_event(
+                st2,
+                "tls",
+                &format!("Certificate prompt: {} ({})", cert.authority, cert.error_name),
+            );
             let _ = st2
                 .controller
                 .post_web_message_json(&json!({ "type": "certPrompt", "cert": cert }).to_string());
@@ -1190,18 +1279,78 @@ fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
         if let Some((url, data_url)) = fresh_thumb {
             st2.thumbs.insert(url, data_url);
         }
+
+        // Detect per-panel state transitions and surface errors (DNS / TLS / HTTP / crash) to the UI
+        let snaps = st2
+            .wall
+            .as_ref()
+            .map(|w| w.tile_snapshots())
+            .unwrap_or_default();
+        let mut slots: Vec<i32> = snaps.keys().copied().collect();
+        slots.sort_unstable();
+        let mut events: Vec<(&'static str, String)> = Vec::new();
+        let mut first_err: Option<String> = None;
+        for slot in slots {
+            let snap = &snaps[&slot];
+            let key = format!("{}|{}", snap.state, snap.error_text);
+            if st2.last_tile_states.get(&slot) == Some(&key) {
+                continue;
+            }
+            st2.last_tile_states.insert(slot, key);
+            let name = st2
+                .active
+                .panels
+                .iter()
+                .find(|p| p.slot == Some(slot))
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let label = format!("Panel {} ({name})", slot + 1);
+            match snap.state.as_str() {
+                "Offline" | "Crashed" | "Auth required" => {
+                    let reason = if snap.error_text.is_empty() {
+                        "no detail".to_string()
+                    } else {
+                        snap.error_text.clone()
+                    };
+                    if first_err.is_none() {
+                        first_err = Some(format!("{label} {}: {reason}", snap.state));
+                    }
+                    events.push((
+                        "panel-error",
+                        format!("{label} {}: {reason} · {}", snap.state, snap.current_url),
+                    ));
+                }
+                "Loaded" => {
+                    let http = snap
+                        .http_status
+                        .map(|c| format!(" (HTTP {c})"))
+                        .unwrap_or_default();
+                    events.push(("panel", format!("{label} loaded{http} · {}", snap.current_url)));
+                }
+                _ => {}
+            }
+        }
+        for (kind, detail) in events {
+            log_event(st2, kind, &detail);
+        }
+
         match tick {
             WallTickResult::Recovered(n) => {
-                push_state(st2, Some(&format!("Auto-recovered {n} crashed panel(s).")), false, false);
+                let note = format!("Auto-recovered {n} crashed panel(s).");
+                log_event(st2, "panel", &note);
+                push_state(st2, Some(&note), false, false);
             }
             WallTickResult::Recycled(_) => {
+                log_event(st2, "panel", "Recycled panel cleanly.");
                 push_state(st2, Some("Recycled panel cleanly."), false, false);
             }
             WallTickResult::Retried(n) => {
-                push_state(st2, Some(&format!("Retrying {n} offline panel(s)...")), false, false);
+                let note = format!("Retrying {n} offline panel(s)...");
+                log_event(st2, "panel", &note);
+                push_state(st2, Some(&note), false, false);
             }
             WallTickResult::Healthy | WallTickResult::UnsafeDisplay => {
-                push_state(st2, None, false, false);
+                push_state(st2, first_err.as_deref(), false, false);
             }
         }
     } else {
@@ -1229,16 +1378,23 @@ fn handle_preview_tick(app: &Rc<RefCell<AppState>>) {
 
     // IMPORTANT: `guard` is dropped BEFORE `capture_standby_jpeg` pumps Win32 messages!
     let (url, zoom, env, root, cancel) = next_job;
-    let captured = env.capture_standby_jpeg(&url, zoom, Some(&cancel)).ok();
+    let captured = env.capture_standby_jpeg(&url, zoom, Some(&cancel));
 
     if let Ok(mut guard) = app.try_borrow_mut() {
         let st = &mut *guard;
         st.preview_busy = false;
-        if let Some(bytes) = captured {
-            save_preview_disk(&root, &url, zoom, &bytes);
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            st.thumbs
-                .insert(url, format!("data:image/jpeg;base64,{b64}"));
+        match captured {
+            Ok(bytes) => {
+                save_preview_disk(&root, &url, zoom, &bytes);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                st.thumbs
+                    .insert(url, format!("data:image/jpeg;base64,{b64}"));
+            }
+            Err(e) => {
+                if !cancel.load(Ordering::Relaxed) {
+                    log_event(st, "preview-error", &format!("Preview failed for {url}: {e}"));
+                }
+            }
         }
         if st.preview_queue.is_empty() {
             stop_preview_timer(st.hwnd);
@@ -1527,6 +1683,8 @@ fn run_smoke_test() -> Result<(), String> {
         preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
+        debug_log: VecDeque::new(),
+        last_tile_states: HashMap::new(),
     }));
     APP.with(|cell| *cell.borrow_mut() = Some(studio_app.clone()));
 
@@ -1823,6 +1981,8 @@ fn run_ui_audit(out_dir: &Path) -> Result<(), String> {
         preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
+        debug_log: VecDeque::new(),
+        last_tile_states: HashMap::new(),
     }));
 
     {
@@ -1916,6 +2076,30 @@ fn run_ui_audit(out_dir: &Path) -> Result<(), String> {
         .borrow()
         .controller
         .eval_js("document.getElementById('closeDiagBtn').click();", Duration::from_secs(2));
+
+    // 5b. Debug log modal with real-world error events
+    let _ = app.borrow().controller.eval_js(
+        r#"
+        const now = Date.now();
+        state.debugLog = [
+          { utc: new Date(now - 9000).toISOString(), kind: 'startup', detail: 'v2.1.1 (Rust) · profile \'NOC Operations\'' },
+          { utc: new Date(now - 8800).toISOString(), kind: 'displays', detail: '\\\\.\\DISPLAY1 · 1920×1080 · 125% · primary | SAMSUNG · 3840×2160 · 300%' },
+          { utc: new Date(now - 6000).toISOString(), kind: 'wall', detail: 'Starting wall on SAMSUNG · 3840×2160 · 300% with 3 panel(s)' },
+          { utc: new Date(now - 5200).toISOString(), kind: 'wall', detail: 'Wall is live.' },
+          { utc: new Date(now - 4100).toISOString(), kind: 'panel', detail: 'Panel 1 (Dynatrace Services) loaded (HTTP 200) · https://dayno.antam.com:19443/ui/services' },
+          { utc: new Date(now - 3900).toISOString(), kind: 'tls', detail: 'Certificate prompt: dayno.antam.com (Untrusted certificate authority)' },
+          { utc: new Date(now - 2100).toISOString(), kind: 'panel-error', detail: 'Panel 3 (API Latency & SLO) Offline: Host not resolved (check VPN or DNS) · https://pantau.antam.com:19443/' },
+          { utc: new Date(now - 900).toISOString(), kind: 'panel', detail: 'Retrying 1 offline panel(s)...' }
+        ];
+        openDebugModal();
+        "#,
+        Duration::from_secs(2),
+    );
+    save_shot("ddc-v211-8-debug-log.png")?;
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js("closeDebugModal();", Duration::from_secs(2));
 
     // 6. TLS Certificate Trust Obsidian Modal + 3x3 Grid behind it
     let _ = app.borrow().controller.eval_js(
@@ -2117,6 +2301,8 @@ fn main() {
         preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
+        debug_log: VecDeque::new(),
+        last_tile_states: HashMap::new(),
     }));
 
     {
@@ -2129,6 +2315,19 @@ fn main() {
             .controller
             .navigate_html(STUDIO_HTML)
             .expect("load studio UI");
+    }
+
+    {
+        let mut st = app.borrow_mut();
+        let displays_txt = st
+            .displays
+            .iter()
+            .map(|d| d.label())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let startup_msg = format!("v{} (Rust) · profile '{}'", env!("CARGO_PKG_VERSION"), st.active.name);
+        log_event(&mut st, "startup", &startup_msg);
+        log_event(&mut st, "displays", &displays_txt);
     }
 
     APP.with(|cell| *cell.borrow_mut() = Some(app));
