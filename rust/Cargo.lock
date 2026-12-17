@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "ddc-app"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64",
  "ddc-core",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "ddc-bench"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "ddc-core",
  "ddc-win32",
@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "ddc-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "rand",
  "serde",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "ddc-win32"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64",
  "ddc-core",

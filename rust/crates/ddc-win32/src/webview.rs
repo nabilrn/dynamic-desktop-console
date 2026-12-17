@@ -414,6 +414,12 @@ impl WebViewTile {
         }
     }
 
+    pub fn bounds(&self) -> Option<Bounds> {
+        let mut r = RECT::default();
+        unsafe { self.controller.Bounds(&mut r).ok()? };
+        Some(Bounds::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+
     /// Pure native DirectComposition viewport & High-FPS scaling (zero WPF Viewbox overhead).
     pub fn apply_viewport(
         &self,

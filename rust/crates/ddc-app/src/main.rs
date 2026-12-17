@@ -22,17 +22,21 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowRect, IsZoomed, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetTimer,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, ICON_SMALL,
-    MINMAXINFO, MSG, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_GETMINMAXINFO,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindowRect, IsZoomed, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, ICON_BIG, ICON_SMALL, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_TIMER,
+    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 const STUDIO_HTML: &str = include_str!("../ui/studio.html");
@@ -162,21 +166,28 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             );
         },
         "winMin" => unsafe {
-            let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
+            let hwnd = st.hwnd;
+            drop(guard);
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
         },
         "winMax" => unsafe {
-            let cmd = if IsZoomed(st.hwnd).as_bool() {
+            let hwnd = st.hwnd;
+            let cmd = if IsZoomed(hwnd).as_bool() {
                 SW_RESTORE
             } else {
                 SW_MAXIMIZE
             };
-            let _ = ShowWindow(st.hwnd, cmd);
+            drop(guard);
+            let _ = ShowWindow(hwnd, cmd);
+            sync_controller_bounds(hwnd);
         },
         "winClose" => unsafe {
+            let hwnd = st.hwnd;
             if let Some(wall) = st.wall.take() {
                 wall.close();
             }
-            let _ = DestroyWindow(st.hwnd);
+            drop(guard);
+            let _ = DestroyWindow(hwnd);
         },
         "identify" => {
             st.displays = read_displays();
@@ -206,27 +217,46 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                         }
                     }
                 }
+                let note = if captured > 0 {
+                    format!("Displays & {captured} preview(s) refreshed.")
+                } else {
+                    "Displays refreshed.".to_string()
+                };
+                push_state(st, Some(&note), false);
             } else {
-                for p in &st.active.panels {
-                    if p.slot.is_some() && Urls::web(&p.startup_url) {
-                        if let Ok(bytes) = st.env.capture_standby_jpeg(&p.startup_url, p.zoom) {
-                            save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
-                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                            st.thumbs.insert(
-                                p.startup_url.clone(),
-                                format!("data:image/jpeg;base64,{b64}"),
-                            );
-                            captured += 1;
-                        }
+                let env = st.env.clone();
+                let root = st.root.clone();
+                let targets: Vec<(String, f64)> = st
+                    .active
+                    .panels
+                    .iter()
+                    .filter(|p| p.slot.is_some() && Urls::web(&p.startup_url))
+                    .map(|p| (p.startup_url.clone(), p.zoom))
+                    .collect();
+                drop(guard);
+
+                let mut fresh = Vec::new();
+                for (url, zoom) in targets {
+                    if let Ok(bytes) = env.capture_standby_jpeg(&url, zoom) {
+                        save_preview_disk(&root, &url, zoom, &bytes);
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        fresh.push((url, format!("data:image/jpeg;base64,{b64}")));
                     }
                 }
+
+                let mut guard2 = app.borrow_mut();
+                let st2 = &mut *guard2;
+                let count = fresh.len();
+                for (url, data_url) in fresh {
+                    st2.thumbs.insert(url, data_url);
+                }
+                let note = if count > 0 {
+                    format!("Displays & {count} preview(s) refreshed.")
+                } else {
+                    "Displays refreshed.".to_string()
+                };
+                push_state(st2, Some(&note), false);
             }
-            let note = if captured > 0 {
-                format!("Displays & {captured} preview(s) refreshed.")
-            } else {
-                "Displays refreshed.".to_string()
-            };
-            push_state(st, Some(&note), false);
         }
         "newProfile" => {
             st.active = Profile::default();
@@ -475,6 +505,29 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
     }
 }
 
+fn sync_controller_bounds(hwnd: HWND) {
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow().as_ref() {
+            if let Ok(st) = app.try_borrow() {
+                let mut r = RECT::default();
+                unsafe {
+                    if GetClientRect(hwnd, &mut r).is_ok() {
+                        let w = (r.right - r.left).max(0);
+                        let h = (r.bottom - r.top).max(0);
+                        if w > 0 && h > 0 {
+                            st.controller.set_bounds(Bounds::new(0, 0, w, h));
+                        }
+                    }
+                    let maximized = IsZoomed(hwnd).as_bool();
+                    let _ = st.controller.post_web_message_json(
+                        &json!({ "type": "windowState", "maximized": maximized }).to_string(),
+                    );
+                }
+            }
+        }
+    });
+}
+
 unsafe extern "system" fn main_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -485,6 +538,21 @@ unsafe extern "system" fn main_wnd_proc(
         WM_GETMINMAXINFO => {
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
             mmi.ptMinTrackSize = POINT { x: 920, y: 580 };
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                mmi.ptMaxPosition = POINT {
+                    x: mi.rcWork.left - mi.rcMonitor.left,
+                    y: mi.rcWork.top - mi.rcMonitor.top,
+                };
+                mmi.ptMaxSize = POINT {
+                    x: mi.rcWork.right - mi.rcWork.left,
+                    y: mi.rcWork.bottom - mi.rcWork.top,
+                };
+            }
             LRESULT(0)
         }
         WM_NCHITTEST => {
@@ -515,23 +583,30 @@ unsafe extern "system" fn main_wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_SIZE => {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref() {
-                    if let Ok(st) = app.try_borrow() {
-                        let mut r = RECT::default();
-                        if GetClientRect(hwnd, &mut r).is_ok() {
-                            st.controller.set_bounds(Bounds::new(
-                                0,
-                                0,
-                                r.right - r.left,
-                                r.bottom - r.top,
-                            ));
-                        }
-                    }
-                }
-            });
+        WM_DPICHANGED => {
+            if lparam.0 != 0 {
+                let suggested = *(lparam.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            sync_controller_bounds(hwnd);
             LRESULT(0)
+        }
+        WM_SIZE | WM_EXITSIZEMOVE => {
+            sync_controller_bounds(hwnd);
+            LRESULT(0)
+        }
+        WM_WINDOWPOSCHANGED => {
+            let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+            sync_controller_bounds(hwnd);
+            res
         }
         WM_TIMER => {
             if wparam.0 == TELEMETRY_TIMER_ID {
@@ -576,16 +651,21 @@ unsafe extern "system" fn main_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            APP.with(|cell| {
+            let was_main = APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().take() {
                     if let Ok(mut st) = app.try_borrow_mut() {
                         if let Some(wall) = st.wall.take() {
                             wall.close();
                         }
                     }
+                    true
+                } else {
+                    false
                 }
             });
-            PostQuitMessage(0);
+            if was_main {
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -678,6 +758,110 @@ fn run_smoke_test() -> Result<(), String> {
         .map_err(|e| format!("standby capture failed: {e}"))?;
     if standby_jpg.len() < 1000 {
         return Err(format!("standby JPEG too small: {} bytes", standby_jpg.len()));
+    }
+
+    // Verify Studio Controller maximize + restore bounds sync (winMax re-entrancy regression test)
+    let hinst = unsafe { GetModuleHandleW(None).map_err(|e| e.to_string())? };
+    let smoke_class = w!("DdcRustStudioSmokeClass");
+    let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(main_wnd_proc),
+        hInstance: hinst.into(),
+        hbrBackground: bg_brush,
+        lpszClassName: smoke_class,
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassExW(&wc);
+    }
+    let studio_hwnd = unsafe {
+        CreateWindowExW(
+            Default::default(),
+            smoke_class,
+            w!("Dynamic Split Screen Smoke"),
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+            80,
+            50,
+            1100,
+            700,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?
+    };
+    unsafe {
+        let _ = ShowWindow(studio_hwnd, SW_SHOW);
+    }
+    let studio_ctrl = env.create_tile(studio_hwnd, true).map_err(|e| e.to_string())?;
+    let mut init_rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(studio_hwnd, &mut init_rc);
+    }
+    studio_ctrl.set_visible(true);
+    studio_ctrl.set_bounds(Bounds::new(
+        0,
+        0,
+        init_rc.right - init_rc.left,
+        init_rc.bottom - init_rc.top,
+    ));
+    let studio_app = Rc::new(RefCell::new(AppState {
+        hwnd: studio_hwnd,
+        root: temp_root.clone(),
+        store: ProfileStore::new(temp_root.join("profiles")),
+        env: env.clone(),
+        controller: studio_ctrl,
+        displays: displays.clone(),
+        profiles: vec![profile.clone()],
+        active: profile.clone(),
+        wall: None,
+        sampler: TelemetrySampler::new_for_current(),
+        thumbs: HashMap::new(),
+    }));
+    APP.with(|cell| *cell.borrow_mut() = Some(studio_app.clone()));
+    handle_command(&studio_app, r#"{"cmd":"winMax"}"#);
+    pump_for(Duration::from_millis(250));
+    let mut max_rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(studio_hwnd, &mut max_rc);
+    }
+    let max_expected = Bounds::new(0, 0, max_rc.right - max_rc.left, max_rc.bottom - max_rc.top);
+    let max_actual = studio_app
+        .borrow()
+        .controller
+        .bounds()
+        .ok_or("Failed to query maximized WebView2 bounds")?;
+    let is_zoomed = unsafe { IsZoomed(studio_hwnd).as_bool() };
+    handle_command(&studio_app, r#"{"cmd":"winMax"}"#);
+    pump_for(Duration::from_millis(200));
+    let mut rest_rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(studio_hwnd, &mut rest_rc);
+    }
+    let rest_expected = Bounds::new(0, 0, rest_rc.right - rest_rc.left, rest_rc.bottom - rest_rc.top);
+    let rest_actual = studio_app
+        .borrow()
+        .controller
+        .bounds()
+        .ok_or("Failed to query restored WebView2 bounds")?;
+    APP.with(|cell| {
+        let _ = cell.borrow_mut().take();
+    });
+    unsafe {
+        let _ = DestroyWindow(studio_hwnd);
+    }
+    if !is_zoomed || max_actual != max_expected {
+        return Err(format!(
+            "Studio maximize bounds mismatch: zoomed={is_zoomed}, expected={max_expected:?}, actual={max_actual:?}"
+        ));
+    }
+    if rest_actual != rest_expected {
+        return Err(format!(
+            "Studio restore bounds mismatch: expected={rest_expected:?}, actual={rest_actual:?}"
+        ));
     }
 
     // Present NativeWall 2x2 and verify all 4 tiles load
