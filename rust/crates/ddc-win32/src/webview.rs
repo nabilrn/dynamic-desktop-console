@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Once;
 use std::time::{Duration, Instant};
@@ -211,15 +212,15 @@ fn render_error_card_html(url: &str, reason: &str, retry_hint: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0;padding:0;}}
-html,body{{width:100%;height:100%;background:#0b0b0e;color:#eceef4;font-family:"Inter","Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden;}}
-.card{{background:#15151a;border:1px solid #24242f;border-radius:14px;padding:28px 34px;max-width:460px;width:88%;display:flex;flex-direction:column;gap:12px;text-align:center;align-items:center;}}
-.icon{{width:40px;height:40px;border-radius:10px;background:#1c1c24;border:1px solid #2a2a36;display:flex;align-items:center;justify-content:center;color:#9ea4b8;}}
-h2{{font-size:16px;font-weight:500;color:#f3f4f6;letter-spacing:-0.1px;}}
-.host{{font-size:13px;color:#8e94a8;word-break:break-all;}}
-.reason{{font-size:12.5px;color:#e06c75;background:rgba(224,108,117,0.1);border:1px solid rgba(224,108,117,0.22);border-radius:8px;padding:7px 12px;}}
-.hint{{font-size:11.5px;color:#73788a;margin-top:2px;}}
+html,body{{width:100%;height:100%;background:#0e0e13;color:#f3f4f8;font-family:"Inter","Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid #222230;}}
+.card{{background:#171720;border:1px solid #303042;border-radius:16px;padding:34px 40px;max-width:640px;width:84%;display:flex;flex-direction:column;gap:14px;text-align:center;align-items:center;box-shadow:0 16px 48px rgba(0,0,0,0.45);}}
+.icon{{width:48px;height:48px;border-radius:12px;background:#20202c;border:1px solid #353548;display:flex;align-items:center;justify-content:center;color:#c2c7d8;}}
+h2{{font-size:22px;font-weight:500;color:#ffffff;letter-spacing:-0.2px;}}
+.host{{font-size:16px;color:#b2b8cb;word-break:break-all;}}
+.reason{{font-size:14.5px;color:#fca5a5;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.32);border-radius:9px;padding:9px 16px;}}
+.hint{{font-size:13px;color:#8e94aa;margin-top:2px;}}
 </style></head><body><div class="card">
-<div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></svg></div>
+<div class="icon"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></svg></div>
 <h2>Dashboard unavailable</h2>
 <div class="host">{host}</div>
 <div class="reason">{reason_e}</div>
@@ -783,10 +784,13 @@ impl WebViewEnv {
                         Some(code) if code >= 400 => format!("HTTP {code} · {}", web_error_label(web_err)),
                         _ => web_error_label(web_err).to_string(),
                     };
+                    // Keep interactive HTTP 401/403 SSO login pages visible instead of overwriting them!
+                    let show_offline_card = is_wall
+                        && status_code.is_none_or(|c| c >= 500 || c == 404);
                     loaded_c.set(false);
                     failed_c.set(true);
                     *err_text_c.borrow_mut() = reason.clone();
-                    if is_wall {
+                    if show_offline_card {
                         if let Some(wv) = wv {
                             let cur = last_url_c.borrow().clone();
                             let card = render_error_card_html(
@@ -844,13 +848,22 @@ impl WebViewEnv {
 
     /// Captures a standby JPEG thumbnail for a URL using a transient offscreen Win32 WebView2 window
     /// that is destroyed immediately after capture (zero lingering memory).
-    pub fn capture_standby_jpeg(&self, url: &str, zoom: f64) -> Result<Vec<u8>, Win32Error> {
+    /// If `cancel` becomes true (e.g. user clicked Go Live), aborts immediately!
+    pub fn capture_standby_jpeg(
+        &self,
+        url: &str,
+        zoom: f64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<u8>, Win32Error> {
         use windows::Win32::UI::WindowsAndMessaging::{
             SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         };
 
         if !Urls::web(url) {
             return Err(Win32Error::WebView2("Invalid preview URL".into()));
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(Win32Error::WebView2("Preview canceled".into()));
         }
         let hinst = unsafe { GetModuleHandleW(None)? };
         let host = unsafe {
@@ -875,6 +888,10 @@ impl WebViewEnv {
 
         let res = (|| -> Result<Vec<u8>, Win32Error> {
             let tile = self.create_tile(host, false)?;
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                tile.close();
+                return Err(Win32Error::WebView2("Preview canceled".into()));
+            }
             tile.set_bounds(Bounds::new(0, 0, 1280, 720));
             unsafe {
                 let _ = tile.controller.SetZoomFactor(zoom.clamp(0.5, 2.0));
@@ -884,12 +901,20 @@ impl WebViewEnv {
                 }
             }
             tile.navigate(url)?;
-            let ok = pump_until(Duration::from_secs(6), || tile.is_loaded() || tile.is_failed());
-            if !ok || tile.is_failed() {
+            let ok = pump_until(Duration::from_secs(6), || {
+                tile.is_loaded()
+                    || tile.is_failed()
+                    || cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+            });
+            if !ok || tile.is_failed() || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 tile.close();
-                return Err(Win32Error::WebView2("Standby preview navigation failed".into()));
+                return Err(Win32Error::WebView2("Standby preview navigation failed or canceled".into()));
             }
             pump_for(Duration::from_millis(650));
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                tile.close();
+                return Err(Win32Error::WebView2("Preview canceled".into()));
+            }
             let b64 = tile.capture_jpeg_base64()?;
             tile.close();
             base64::engine::general_purpose::STANDARD

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,6 +149,8 @@ pub struct NativeWall {
     focus_slot: Option<i32>,
     cert_queue: CertQueue,
     pending_certs: HashMap<String, PendingCertRequest>,
+    pending_cert_dups: HashMap<(String, String), Vec<PendingCertRequest>>,
+    approved_certs: HashSet<(String, String)>,
     safety: Box<WallSafety>,
 }
 
@@ -156,7 +158,10 @@ impl NativeWall {
     pub fn present(target: DisplayInfo, env: WebViewEnv) -> Result<Self, Win32Error> {
         ensure_wall_class();
         let hinst = unsafe { GetModuleHandleW(None)? };
-        let mut ex_style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        // NOTE: Do NOT set WS_EX_NOACTIVATE here! ShowWindow(SW_SHOWNOACTIVATE) avoids
+        // stealing focus on wall start while still allowing users to click & type inside
+        // dashboard login forms on the external TV/monitor (matches C# Wall.ShowActivated=false).
+        let mut ex_style = WS_EX_TOOLWINDOW;
         if !target.primary {
             ex_style |= WS_EX_TOPMOST;
         }
@@ -207,6 +212,8 @@ impl NativeWall {
             focus_slot: None,
             cert_queue: Rc::new(RefCell::new(Vec::new())),
             pending_certs: HashMap::new(),
+            pending_cert_dups: HashMap::new(),
+            approved_certs: HashSet::new(),
             safety,
         })
     }
@@ -234,15 +241,37 @@ impl NativeWall {
     pub fn drain_pending_certs(&mut self) -> Vec<PendingCertInfo> {
         let mut out = Vec::new();
         for req in self.cert_queue.borrow_mut().drain(..) {
-            out.push(req.info.clone());
-            self.pending_certs.insert(req.info.id.clone(), req);
+            let key = (req.info.authority.clone(), req.info.fingerprint.clone());
+            if self.approved_certs.contains(&key) {
+                req.resolve(true);
+                continue;
+            }
+            let already_prompting = self
+                .pending_certs
+                .values()
+                .any(|p| p.info.authority == key.0 && p.info.fingerprint == key.1);
+            if already_prompting {
+                self.pending_cert_dups.entry(key).or_default().push(req);
+            } else {
+                out.push(req.info.clone());
+                self.pending_certs.insert(req.info.id.clone(), req);
+            }
         }
         out
     }
 
     pub fn resolve_cert(&mut self, id: &str, approve: bool) -> bool {
         if let Some(req) = self.pending_certs.remove(id) {
+            let key = (req.info.authority.clone(), req.info.fingerprint.clone());
+            if approve {
+                self.approved_certs.insert(key.clone());
+            }
             req.resolve(approve);
+            if let Some(dups) = self.pending_cert_dups.remove(&key) {
+                for dup in dups {
+                    dup.resolve(approve);
+                }
+            }
             return true;
         }
         false
@@ -606,6 +635,11 @@ impl NativeWall {
         // Cancel any pending certificate deferrals cleanly
         for (_, req) in self.pending_certs.drain() {
             req.resolve(false);
+        }
+        for (_, dups) in self.pending_cert_dups.drain() {
+            for dup in dups {
+                dup.resolve(false);
+            }
         }
         for req in self.cert_queue.borrow_mut().drain(..) {
             req.resolve(false);

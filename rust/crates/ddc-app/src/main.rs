@@ -57,18 +57,22 @@ struct AppState {
     profiles: Vec<Profile>,
     active: Profile,
     wall: Option<NativeWall>,
+    wall_busy: bool,
     sampler: TelemetrySampler,
     thumbs: HashMap<String, String>,
     previews_enabled: bool,
     preview_queue: VecDeque<(String, f64)>,
     preview_busy: bool,
     preview_notify_done: bool,
+    preview_cancel: Arc<AtomicBool>,
     live_preview_cursor: usize,
     auto_resume_target: Option<String>,
 }
 
 thread_local! {
     static APP: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
+    static CMD_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PENDING_CMDS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
 fn app_data_root() -> PathBuf {
@@ -195,7 +199,7 @@ fn push_state(st: &AppState, notice: Option<&str>, clear_thumbs: bool, force_for
     obj.insert("displays".into(), json!(st.displays));
     obj.insert("profiles".into(), json!(st.profiles));
     obj.insert("active".into(), json!(st.active));
-    obj.insert("wallLive".into(), json!(st.wall.is_some()));
+    obj.insert("wallLive".into(), json!(st.wall.is_some() || st.wall_busy));
     obj.insert(
         "focusSlot".into(),
         json!(st.wall.as_ref().and_then(|w| w.focus_slot())),
@@ -220,12 +224,87 @@ fn push_state(st: &AppState, notice: Option<&str>, clear_thumbs: bool, force_for
         .post_web_message_json(&Value::Object(obj).to_string());
 }
 
+/// Safely syncs the live `NativeWall` WITHOUT holding `AppState::borrow_mut()` while WebView2
+/// controller creation pumps Win32 messages (eliminates `RefCell` re-entrancy panics).
+fn sync_wall_safe(app: &Rc<RefCell<AppState>>, notice: Option<&str>, clear_thumbs: bool, force_form_sync: bool) {
+    let checkout = {
+        let Ok(mut guard) = app.try_borrow_mut() else {
+            return;
+        };
+        let st = &mut *guard;
+        if st.wall_busy {
+            push_state(st, notice, clear_thumbs, force_form_sync);
+            return;
+        }
+        if let Some(wall) = st.wall.take() {
+            st.wall_busy = true;
+            Some((wall, st.active.clone()))
+        } else {
+            push_state(st, notice, clear_thumbs, force_form_sync);
+            return;
+        }
+    };
+
+    if let Some((mut wall, active)) = checkout {
+        let res = wall.sync(&active);
+        let certs = wall.drain_pending_certs();
+        if let Ok(mut guard) = app.try_borrow_mut() {
+            let st = &mut *guard;
+            st.wall_busy = false;
+            st.wall = Some(wall);
+            for cert in certs {
+                let _ = st.controller.post_web_message_json(
+                    &json!({ "type": "certPrompt", "cert": cert }).to_string(),
+                );
+            }
+            match res {
+                Ok(()) => push_state(st, notice, clear_thumbs, force_form_sync),
+                Err(e) => push_state(
+                    st,
+                    Some(&format!("Wall sync warning: {e}")),
+                    clear_thumbs,
+                    force_form_sync,
+                ),
+            }
+        }
+    }
+}
+
 fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
+    let already_running = CMD_RUNNING.with(|c| {
+        if c.get() {
+            true
+        } else {
+            c.set(true);
+            false
+        }
+    });
+    if already_running {
+        PENDING_CMDS.with(|q| q.borrow_mut().push_back(raw_json.to_string()));
+        return;
+    }
+
+    handle_command_inner(app, raw_json);
+
+    loop {
+        let next = PENDING_CMDS.with(|q| q.borrow_mut().pop_front());
+        match next {
+            Some(cmd_json) => handle_command_inner(app, &cmd_json),
+            None => break,
+        }
+    }
+    CMD_RUNNING.with(|c| c.set(false));
+}
+
+fn handle_command_inner(app: &Rc<RefCell<AppState>>, raw_json: &str) {
     let Ok(msg) = serde_json::from_str::<Value>(raw_json) else {
         return;
     };
     let cmd = msg.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-    let mut guard = app.borrow_mut();
+    let Ok(mut guard) = app.try_borrow_mut() else {
+        PENDING_CMDS.with(|q| q.borrow_mut().push_back(raw_json.to_string()));
+        return;
+    };
     let st = &mut *guard;
 
     match cmd {
@@ -296,38 +375,53 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         }
         "refresh" => {
             st.displays = read_displays();
-            if let Some(ref wall) = st.wall {
-                let mut captured = 0usize;
-                if st.previews_enabled {
-                    for p in &st.active.panels {
-                        if let Some(slot) = p.slot {
-                            if let Some(tile) = wall.tile_at(slot) {
-                                if tile.is_loaded() {
-                                    if let Ok(b64) = tile.capture_jpeg_base64() {
-                                        if let Ok(bytes) =
-                                            base64::engine::general_purpose::STANDARD
-                                                .decode(b64.as_bytes())
-                                        {
-                                            save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
-                                        }
-                                        st.thumbs.insert(
-                                            p.startup_url.clone(),
-                                            format!("data:image/jpeg;base64,{b64}"),
-                                        );
-                                        captured += 1;
-                                    }
+            if st.wall.is_some() && !st.wall_busy {
+                let wall = st.wall.take().unwrap();
+                st.wall_busy = true;
+                let panels: Vec<(i32, String, f64)> = if st.previews_enabled {
+                    st.active
+                        .panels
+                        .iter()
+                        .filter_map(|p| p.slot.map(|s| (s, p.startup_url.clone(), p.zoom)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let root = st.root.clone();
+                drop(guard);
+
+                let mut captured = Vec::new();
+                for (slot, url, zoom) in panels {
+                    if let Some(tile) = wall.tile_at(slot) {
+                        if tile.is_loaded() {
+                            if let Ok(b64) = tile.capture_jpeg_base64() {
+                                if let Ok(bytes) = base64::engine::general_purpose::STANDARD
+                                    .decode(b64.as_bytes())
+                                {
+                                    save_preview_disk(&root, &url, zoom, &bytes);
                                 }
+                                captured.push((url, format!("data:image/jpeg;base64,{b64}")));
                             }
                         }
                     }
                 }
-                let note = if captured > 0 {
-                    format!("Displays & {captured} live preview(s) refreshed.")
-                } else {
-                    "Displays refreshed.".to_string()
-                };
-                push_state(st, Some(&note), false, false);
+                if let Ok(mut g2) = app.try_borrow_mut() {
+                    let st2 = &mut *g2;
+                    st2.wall_busy = false;
+                    st2.wall = Some(wall);
+                    let count = captured.len();
+                    for (url, data_url) in captured {
+                        st2.thumbs.insert(url, data_url);
+                    }
+                    let note = if count > 0 {
+                        format!("Displays & {count} live preview(s) refreshed.")
+                    } else {
+                        "Displays refreshed.".to_string()
+                    };
+                    push_state(st2, Some(&note), false, false);
+                }
             } else {
+                st.preview_cancel.store(false, Ordering::Relaxed);
                 st.preview_queue.clear();
                 enqueue_standby_previews(st, true);
                 st.preview_notify_done = !st.preview_queue.is_empty();
@@ -347,10 +441,8 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             st.thumbs.clear();
             st.preview_queue.clear();
             stop_preview_timer(st.hwnd);
-            if let Some(ref mut wall) = st.wall {
-                let _ = wall.sync(&st.active);
-            }
-            push_state(st, Some("Created new unsaved layout."), true, true);
+            drop(guard);
+            sync_wall_safe(app, Some("Created new unsaved layout."), true, true);
         }
         "selectProfile" => {
             if let Some(id_str) = msg.get("id").and_then(|v| v.as_str()) {
@@ -359,12 +451,11 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                         st.active = found;
                         st.thumbs = load_cached_thumbs(&st.active, &st.root);
                         st.preview_queue.clear();
-                        if let Some(ref mut wall) = st.wall {
-                            let _ = wall.sync(&st.active);
-                        } else {
+                        if st.wall.is_none() {
                             enqueue_standby_previews(st, false);
                         }
-                        push_state(st, Some(""), true, true);
+                        drop(guard);
+                        sync_wall_safe(app, Some(""), true, true);
                     }
                 }
             }
@@ -433,13 +524,12 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                         st.active = st.profiles.first().cloned().unwrap_or_default();
                         st.thumbs = load_cached_thumbs(&st.active, &st.root);
                         st.preview_queue.clear();
-                        if let Some(ref mut wall) = st.wall {
-                            let _ = wall.sync(&st.active);
-                        } else {
+                        if st.wall.is_none() {
                             enqueue_standby_previews(st, false);
                         }
                     }
-                    push_state(st, Some("Layout deleted."), true, true);
+                    drop(guard);
+                    sync_wall_safe(app, Some("Layout deleted."), true, true);
                 }
             }
         }
@@ -447,10 +537,8 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             let cols = msg.get("columns").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
             let rows = msg.get("rows").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
             if st.active.resize(GridSize::new(cols, rows)).is_ok() {
-                if let Some(ref mut wall) = st.wall {
-                    let _ = wall.sync(&st.active);
-                }
-                push_state(st, Some(""), false, false);
+                drop(guard);
+                sync_wall_safe(app, Some(""), false, false);
             }
         }
         "suggestGrid" => {
@@ -471,11 +559,9 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(d) = disp {
                 let suggested = GridSize::suggest(d.area, st.active.inches.or(d.inches));
                 if st.active.resize(suggested).is_ok() {
-                    if let Some(ref mut wall) = st.wall {
-                        let _ = wall.sync(&st.active);
-                    }
-                    push_state(
-                        st,
+                    drop(guard);
+                    sync_wall_safe(
+                        app,
                         Some(&format!("Suggested grid applied: {suggested}")),
                         false,
                         false,
@@ -615,15 +701,14 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if changed_preview_target {
                 st.thumbs.remove(&url);
                 if st.wall.is_none() && st.previews_enabled {
+                    st.preview_cancel.store(false, Ordering::Relaxed);
                     st.preview_queue.push_back((url, zoom));
                     arm_preview_timer(st.hwnd);
                 }
             }
-            if let Some(ref mut wall) = st.wall {
-                let _ = wall.sync(&st.active);
-            }
-            push_state(
-                st,
+            drop(guard);
+            sync_wall_safe(
+                app,
                 Some("Panel applied. Save layout to keep changes."),
                 false,
                 true,
@@ -646,11 +731,9 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     copy.home = dst;
                     copy.slot = Some(dst);
                     st.active.panels.push(copy);
-                    if let Some(ref mut wall) = st.wall {
-                        let _ = wall.sync(&st.active);
-                    }
-                    push_state(
-                        st,
+                    drop(guard);
+                    sync_wall_safe(
+                        app,
                         Some("Panel duplicated (shares browser session)."),
                         false,
                         false,
@@ -670,10 +753,8 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         "clearPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             st.active.panels.retain(|p| p.slot != Some(slot));
-            if let Some(ref mut wall) = st.wall {
-                let _ = wall.sync(&st.active);
-            }
-            push_state(st, Some("Panel cleared."), false, true);
+            drop(guard);
+            sync_wall_safe(app, Some("Panel cleared."), false, true);
         }
         "updateSettings" => {
             if let Some(pm) = msg.get("performanceMode").and_then(|v| v.as_bool()) {
@@ -706,6 +787,9 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             push_state(st, Some("Settings updated."), false, false);
         }
         "goLive" => {
+            if st.wall_busy {
+                return;
+            }
             let display_id = msg.get("displayId").and_then(|v| v.as_str()).unwrap_or("");
             let allow_primary = msg
                 .get("allowPrimary")
@@ -723,26 +807,59 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             };
             st.active.target = Some(target.id.clone());
             st.auto_resume_target = None;
+            st.preview_cancel.store(true, Ordering::Relaxed);
             st.preview_queue.clear();
             stop_preview_timer(st.hwnd);
-            if let Some(old) = st.wall.take() {
+            st.wall_busy = true;
+            let old_wall = st.wall.take();
+            let env = st.env.clone();
+            let active = st.active.clone();
+            push_state(st, Some("Starting wall..."), false, false);
+            drop(guard);
+
+            if let Some(old) = old_wall {
                 old.close();
             }
-            match NativeWall::present(target, st.env.clone()) {
-                Ok(mut wall) => {
-                    let _ = wall.sync(&st.active);
-                    st.wall = Some(wall);
-                    push_state(st, Some("Wall is live."), false, false);
+            let started = match NativeWall::present(target, env) {
+                Ok(mut wall) => match wall.sync(&active) {
+                    Ok(()) => Ok(wall),
+                    Err(e) => {
+                        wall.close();
+                        Err(format!("Failed to initialize panels: {e}"))
+                    }
+                },
+                Err(e) => Err(format!("Failed to start wall: {e}")),
+            };
+
+            if let Ok(mut g2) = app.try_borrow_mut() {
+                let st2 = &mut *g2;
+                st2.wall_busy = false;
+                match started {
+                    Ok(mut wall) => {
+                        let certs = wall.drain_pending_certs();
+                        st2.wall = Some(wall);
+                        for cert in certs {
+                            let _ = st2.controller.post_web_message_json(
+                                &json!({ "type": "certPrompt", "cert": cert }).to_string(),
+                            );
+                        }
+                        push_state(st2, Some("Wall is live."), false, false);
+                    }
+                    Err(msg) => push_state(st2, Some(&msg), false, false),
                 }
-                Err(e) => push_state(st, Some(&format!("Failed to start wall: {e}")), false, false),
+            } else if let Ok(wall) = started {
+                wall.close();
             }
         }
         "stopWall" => {
             st.auto_resume_target = None;
-            if let Some(wall) = st.wall.take() {
+            st.preview_cancel.store(false, Ordering::Relaxed);
+            let old = st.wall.take();
+            push_state(st, Some("Wall stopped."), false, false);
+            drop(guard);
+            if let Some(wall) = old {
                 wall.close();
             }
-            push_state(st, Some("Wall stopped."), false, false);
         }
         "focusPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).map(|s| s as i32);
@@ -947,107 +1064,148 @@ fn sync_controller_bounds(hwnd: HWND) {
 }
 
 fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
-    let Ok(mut guard) = app.try_borrow_mut() else {
+    let checkout = {
+        let Ok(mut guard) = app.try_borrow_mut() else {
+            return;
+        };
+        let st = &mut *guard;
+        let tel = st.sampler.sample();
+        let _ = st
+            .controller
+            .post_web_message_json(&json!({ "type": "telemetry", "telemetry": tel }).to_string());
+
+        if st.wall_busy {
+            return;
+        }
+        if let Some(wall) = st.wall.take() {
+            st.wall_busy = true;
+            let active = st.active.clone();
+            let capture_target = if st.previews_enabled && !active.panels.is_empty() {
+                let configured: Vec<(i32, String, f64)> = active
+                    .panels
+                    .iter()
+                    .filter_map(|p| p.slot.map(|s| (s, p.startup_url.clone(), p.zoom)))
+                    .collect();
+                if !configured.is_empty() {
+                    let idx = st.live_preview_cursor % configured.len();
+                    st.live_preview_cursor = st.live_preview_cursor.wrapping_add(1);
+                    Some(configured[idx].clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Some((wall, active, capture_target, st.root.clone()))
+        } else {
+            if let Some(target_id) = st.auto_resume_target.clone() {
+                st.displays = read_displays();
+                if let Some(d) = st
+                    .displays
+                    .iter()
+                    .find(|d| d.id == target_id && !d.primary && d.unique)
+                    .cloned()
+                {
+                    st.wall_busy = true;
+                    let env = st.env.clone();
+                    let active = st.active.clone();
+                    drop(guard);
+                    let resumed = match NativeWall::present(d, env) {
+                        Ok(mut wall) => match wall.sync(&active) {
+                            Ok(()) => Some(wall),
+                            Err(_) => {
+                                wall.close();
+                                None
+                            }
+                        },
+                        Err(_) => None,
+                    };
+                    if let Ok(mut g2) = app.try_borrow_mut() {
+                        let st2 = &mut *g2;
+                        st2.wall_busy = false;
+                        if let Some(wall) = resumed {
+                            st2.wall = Some(wall);
+                            st2.auto_resume_target = None;
+                            push_state(st2, Some("Display reconnected — wall resumed."), false, false);
+                        }
+                    } else if let Some(wall) = resumed {
+                        wall.close();
+                    }
+                }
+            }
+            return;
+        }
+    };
+
+    // IMPORTANT: `guard` is dropped BEFORE `tick_health` or `capture_jpeg_base64` pumps messages!
+    let Some((mut wall, active, capture_target, root)) = checkout else {
         return;
     };
-    let st = &mut *guard;
-    let tel = st.sampler.sample();
-    let _ = st
-        .controller
-        .post_web_message_json(&json!({ "type": "telemetry", "telemetry": tel }).to_string());
+    let certs = wall.drain_pending_certs();
+    let tick = wall.tick_health(&active);
 
-    if let Some(ref mut wall) = st.wall {
-        let certs = wall.drain_pending_certs();
+    if tick == WallTickResult::UnsafeDisplay {
+        let target_id = wall.target().id.clone();
+        wall.close();
+        if let Ok(mut g2) = app.try_borrow_mut() {
+            let st2 = &mut *g2;
+            st2.wall_busy = false;
+            st2.displays = read_displays();
+            let note = if st2.active.auto_resume {
+                st2.auto_resume_target = Some(target_id);
+                "Display disconnected — wall stopped (auto-resume armed)."
+            } else {
+                "Display changed — wall stopped safely."
+            };
+            push_state(st2, Some(note), false, false);
+        }
+        return;
+    }
+
+    let mut fresh_thumb: Option<(String, String)> = None;
+    if tick == WallTickResult::Healthy {
+        if let Some((slot, url, zoom)) = capture_target {
+            if let Some(tile) = wall.tile_at(slot) {
+                if tile.is_loaded() {
+                    if let Ok(b64) = tile.capture_jpeg_base64() {
+                        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+                            save_preview_disk(&root, &url, zoom, &bytes);
+                        }
+                        fresh_thumb = Some((url, format!("data:image/jpeg;base64,{b64}")));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(mut g2) = app.try_borrow_mut() {
+        let st2 = &mut *g2;
+        st2.wall_busy = false;
+        st2.wall = Some(wall);
         for cert in certs {
-            let _ = st
+            let _ = st2
                 .controller
                 .post_web_message_json(&json!({ "type": "certPrompt", "cert": cert }).to_string());
         }
-
-        let tick = wall.tick_health(&st.active);
+        if let Some((url, data_url)) = fresh_thumb {
+            st2.thumbs.insert(url, data_url);
+        }
         match tick {
-            WallTickResult::UnsafeDisplay => {
-                let target_id = wall.target().id.clone();
-                if let Some(w) = st.wall.take() {
-                    w.close();
-                }
-                st.displays = read_displays();
-                let note = if st.active.auto_resume {
-                    st.auto_resume_target = Some(target_id);
-                    "Display disconnected — wall stopped (auto-resume armed)."
-                } else {
-                    "Display changed — wall stopped safely."
-                };
-                push_state(st, Some(note), false, false);
-            }
             WallTickResult::Recovered(n) => {
-                push_state(
-                    st,
-                    Some(&format!("Auto-recovered {n} crashed panel(s).")),
-                    false,
-                    false,
-                );
+                push_state(st2, Some(&format!("Auto-recovered {n} crashed panel(s).")), false, false);
             }
             WallTickResult::Recycled(_) => {
-                push_state(st, Some("Recycled panel cleanly."), false, false);
+                push_state(st2, Some("Recycled panel cleanly."), false, false);
             }
             WallTickResult::Retried(n) => {
-                push_state(
-                    st,
-                    Some(&format!("Retrying {n} offline panel(s)...")),
-                    false,
-                    false,
-                );
+                push_state(st2, Some(&format!("Retrying {n} offline panel(s)...")), false, false);
             }
-            WallTickResult::Healthy => {
-                // Rotate 1 live thumbnail capture per 2s tick so Console stays live without spikes
-                if st.previews_enabled && !st.active.panels.is_empty() {
-                    let configured: Vec<(i32, String, f64)> = st
-                        .active
-                        .panels
-                        .iter()
-                        .filter_map(|p| {
-                            p.slot
-                                .map(|s| (s, p.startup_url.clone(), p.zoom))
-                        })
-                        .collect();
-                    if !configured.is_empty() {
-                        let idx = st.live_preview_cursor % configured.len();
-                        st.live_preview_cursor = st.live_preview_cursor.wrapping_add(1);
-                        let (slot, url, zoom) = &configured[idx];
-                        if let Some(tile) = wall.tile_at(*slot) {
-                            if tile.is_loaded() {
-                                if let Ok(b64) = tile.capture_jpeg_base64() {
-                                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD
-                                        .decode(b64.as_bytes())
-                                    {
-                                        save_preview_disk(&st.root, url, *zoom, &bytes);
-                                    }
-                                    st.thumbs
-                                        .insert(url.clone(), format!("data:image/jpeg;base64,{b64}"));
-                                }
-                            }
-                        }
-                    }
-                }
-                push_state(st, None, false, false);
+            WallTickResult::Healthy | WallTickResult::UnsafeDisplay => {
+                push_state(st2, None, false, false);
             }
         }
-    } else if let Some(target_id) = st.auto_resume_target.clone() {
-        st.displays = read_displays();
-        if let Some(d) = st
-            .displays
-            .iter()
-            .find(|d| d.id == target_id && !d.primary && d.unique)
-            .cloned()
-        {
-            if let Ok(mut wall) = NativeWall::present(d, st.env.clone()) {
-                let _ = wall.sync(&st.active);
-                st.wall = Some(wall);
-                st.auto_resume_target = None;
-                push_state(st, Some("Display reconnected — wall resumed."), false, false);
-            }
-        }
+    } else {
+        wall.close();
     }
 }
 
@@ -1057,20 +1215,21 @@ fn handle_preview_tick(app: &Rc<RefCell<AppState>>) {
             return;
         };
         let st = &mut *guard;
-        if !st.previews_enabled || st.wall.is_some() || st.preview_busy {
+        if !st.previews_enabled || st.wall.is_some() || st.wall_busy || st.preview_busy {
             return;
         }
         let Some((url, zoom)) = st.preview_queue.pop_front() else {
             stop_preview_timer(st.hwnd);
             return;
         };
+        st.preview_cancel.store(false, Ordering::Relaxed);
         st.preview_busy = true;
-        (url, zoom, st.env.clone(), st.root.clone())
+        (url, zoom, st.env.clone(), st.root.clone(), st.preview_cancel.clone())
     };
 
     // IMPORTANT: `guard` is dropped BEFORE `capture_standby_jpeg` pumps Win32 messages!
-    let (url, zoom, env, root) = next_job;
-    let captured = env.capture_standby_jpeg(&url, zoom).ok();
+    let (url, zoom, env, root, cancel) = next_job;
+    let captured = env.capture_standby_jpeg(&url, zoom, Some(&cancel)).ok();
 
     if let Ok(mut guard) = app.try_borrow_mut() {
         let st = &mut *guard;
@@ -1294,7 +1453,7 @@ fn run_smoke_test() -> Result<(), String> {
 
     // Test standby offscreen preview snapshotter
     let standby_jpg = env
-        .capture_standby_jpeg(&profile.panels[0].startup_url, 1.0)
+        .capture_standby_jpeg(&profile.panels[0].startup_url, 1.0, None)
         .map_err(|e| format!("standby capture failed: {e}"))?;
     if standby_jpg.len() < 1000 {
         return Err(format!("standby JPEG too small: {} bytes", standby_jpg.len()));
@@ -1358,12 +1517,14 @@ fn run_smoke_test() -> Result<(), String> {
         profiles: vec![profile.clone()],
         active: profile.clone(),
         wall: None,
+        wall_busy: false,
         sampler: TelemetrySampler::new_for_current(),
         thumbs: HashMap::new(),
         previews_enabled: false,
         preview_queue: VecDeque::new(),
         preview_busy: false,
         preview_notify_done: false,
+        preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
     }));
@@ -1652,12 +1813,14 @@ fn run_ui_audit(out_dir: &Path) -> Result<(), String> {
         profiles: vec![profile.clone(), second],
         active: profile.clone(),
         wall: None,
+        wall_busy: false,
         sampler: TelemetrySampler::new_for_current(),
         thumbs: HashMap::new(),
         previews_enabled: true,
         preview_queue: VecDeque::new(),
         preview_busy: false,
         preview_notify_done: false,
+        preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
     }));
@@ -1944,12 +2107,14 @@ fn main() {
         profiles,
         active,
         wall: initial_wall,
+        wall_busy: false,
         sampler: TelemetrySampler::new_for_current(),
         thumbs,
         previews_enabled: true,
         preview_queue: VecDeque::new(),
         preview_busy: false,
         preview_notify_done: false,
+        preview_cancel: Arc::new(AtomicBool::new(false)),
         live_preview_cursor: 0,
         auto_resume_target: None,
     }));
@@ -1969,7 +2134,7 @@ fn main() {
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
     unsafe {
-        let _ = SetTimer(Some(hwnd), TELEMETRY_TIMER_ID, 2000, None);
+        let _ = SetTimer(Some(hwnd), TELEMETRY_TIMER_ID, 1200, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
