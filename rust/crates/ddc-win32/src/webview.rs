@@ -2,33 +2,68 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use ddc_core::{Bounds, DesktopViewport, Urls, ViewportMode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Environment,
-    ICoreWebView2EnvironmentOptions, ICoreWebView2_19, ICoreWebView2_3,
+    ICoreWebView2Controller2, ICoreWebView2Controller3, ICoreWebView2Deferral,
+    ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2ServerCertificateErrorDetectedEventArgs,
+    ICoreWebView2_14, ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8,
     COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW,
+    COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET,
+    COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE,
+    COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE,
+    COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
 };
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
+    CallDevToolsProtocolMethodCompletedHandler, ClearServerCertificateErrorActionsCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    ProcessFailedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
-use windows::core::{Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
-    QS_ALLINPUT, WM_QUIT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+    GetWindowLongPtrW, MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, MSG, PM_REMOVE, QS_ALLINPUT, SW_SHOW, WM_DESTROY, WM_QUIT, WM_SIZE,
+    WNDCLASSEXW, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
+use crate::displays::apply_dark_chrome;
 use crate::Win32Error;
 
 pub const DEFAULT_BROWSER_ARGS: &str = "--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --enable-gpu-rasterization --enable-zero-copy --disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling";
+
+static POPUP_CLASS_ONCE: Once = Once::new();
+const POPUP_CLASS_NAME: PCWSTR = w!("DdcRustAuthPopupClass");
 
 pub fn init_com_sta() {
     unsafe {
@@ -74,9 +109,201 @@ pub fn pump_for(duration: Duration) {
     let _ = pump_until(duration, || false);
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCertInfo {
+    pub id: String,
+    pub authority: String,
+    pub uri: String,
+    pub fingerprint: String,
+    pub error_name: String,
+}
+
+pub struct PendingCertRequest {
+    pub info: PendingCertInfo,
+    args: ICoreWebView2ServerCertificateErrorDetectedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl PendingCertRequest {
+    pub fn resolve(self, approve: bool) {
+        let action = if approve {
+            COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW
+        } else {
+            COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL
+        };
+        unsafe {
+            let _ = self.args.SetAction(action);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+pub type CertQueue = Rc<RefCell<Vec<PendingCertRequest>>>;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TileStatusSnapshot {
+    pub state: String,
+    pub current_url: String,
+    pub http_status: Option<i32>,
+    pub error_text: String,
+    pub auth_required: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub website_fullscreen: bool,
+    pub clean: bool,
+    pub retry_attempts: usize,
+    pub probe_health: String,
+}
+
+fn web_error_label(code: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
+    match code {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => {
+            "Host not resolved (check VPN or DNS)"
+        }
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => "Connection refused by server",
+        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => "Server unreachable",
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "Connection timed out",
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "Network disconnected",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => "Connection aborted",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => "Connection reset by peer",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT => {
+            "TLS certificate hostname mismatch"
+        }
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED => "TLS certificate expired",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => "TLS certificate revoked",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => "TLS certificate untrusted",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS => {
+            "Client certificate error"
+        }
+        COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE => {
+            "Invalid HTTP response from server"
+        }
+        _ => "Unable to reach dashboard",
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn extract_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .map(|u| {
+            let host = u.host_str().unwrap_or(url);
+            match u.port() {
+                Some(p) => format!("{host}:{p}"),
+                None => host.to_string(),
+            }
+        })
+        .unwrap_or_else(|| url.to_string())
+}
+
+fn render_error_card_html(url: &str, reason: &str, retry_hint: &str) -> String {
+    let host = html_escape(&extract_host(url));
+    let reason_e = html_escape(reason);
+    let hint_e = html_escape(retry_hint);
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>
+*{{box-sizing:border-box;margin:0;padding:0;}}
+html,body{{width:100%;height:100%;background:#0b0b0e;color:#eceef4;font-family:"Inter","Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden;}}
+.card{{background:#15151a;border:1px solid #24242f;border-radius:14px;padding:28px 34px;max-width:460px;width:88%;display:flex;flex-direction:column;gap:12px;text-align:center;align-items:center;}}
+.icon{{width:40px;height:40px;border-radius:10px;background:#1c1c24;border:1px solid #2a2a36;display:flex;align-items:center;justify-content:center;color:#9ea4b8;}}
+h2{{font-size:16px;font-weight:500;color:#f3f4f6;letter-spacing:-0.1px;}}
+.host{{font-size:13px;color:#8e94a8;word-break:break-all;}}
+.reason{{font-size:12.5px;color:#e06c75;background:rgba(224,108,117,0.1);border:1px solid rgba(224,108,117,0.22);border-radius:8px;padding:7px 12px;}}
+.hint{{font-size:11.5px;color:#73788a;margin-top:2px;}}
+</style></head><body><div class="card">
+<div class="icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/></svg></div>
+<h2>Dashboard unavailable</h2>
+<div class="host">{host}</div>
+<div class="reason">{reason_e}</div>
+<div class="hint">{hint_e}</div>
+</div></body></html>"#
+    )
+}
+
+fn sha256_fingerprint_from_pem(pem: &str) -> String {
+    let b64: String = pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    if let Ok(der) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+        let digest = Sha256::digest(&der);
+        let mut out = String::with_capacity(digest.len() * 3);
+        for (i, b) in digest.iter().enumerate() {
+            if i > 0 {
+                out.push(':');
+            }
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02X}");
+        }
+        return out;
+    }
+    "Unavailable".to_string()
+}
+
+struct PopupState {
+    controller: ICoreWebView2Controller,
+}
+
+unsafe extern "system" fn popup_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PopupState;
+            if !ptr.is_null() {
+                let mut r = RECT::default();
+                if GetClientRect(hwnd, &mut r).is_ok() {
+                    let _ = (*ptr).controller.SetBounds(r);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PopupState;
+            if !ptr.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let boxed = Box::from_raw(ptr);
+                let _ = boxed.controller.Close();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn ensure_popup_class() {
+    POPUP_CLASS_ONCE.call_once(|| unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let bg = CreateSolidBrush(COLORREF(0x0014_1111));
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(popup_wnd_proc),
+            hInstance: hinst.into(),
+            hbrBackground: bg,
+            lpszClassName: POPUP_CLASS_NAME,
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+    });
+}
+
 #[derive(Clone)]
 pub struct WebViewEnv {
     env: ICoreWebView2Environment,
+    popups: Rc<RefCell<Vec<HWND>>>,
 }
 
 impl WebViewEnv {
@@ -95,7 +322,9 @@ impl WebViewEnv {
         let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
             move |hr, env| {
                 let _ = tx.send(hr.and_then(|_| {
-                    env.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
+                    env.ok_or_else(|| {
+                        windows::core::Error::from(windows::Win32::Foundation::E_POINTER)
+                    })
                 }));
                 Ok(())
             },
@@ -120,7 +349,19 @@ impl WebViewEnv {
         });
         let env = result
             .ok_or_else(|| Win32Error::WebView2("Timed out creating WebView2 environment".into()))??;
-        Ok(Self { env })
+        Ok(Self {
+            env,
+            popups: Rc::new(RefCell::new(Vec::new())),
+        })
+    }
+
+    pub fn close_all_popups(&self) {
+        let handles: Vec<HWND> = self.popups.borrow_mut().drain(..).collect();
+        for hwnd in handles {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
     }
 
     pub fn create_tile(
@@ -128,11 +369,22 @@ impl WebViewEnv {
         parent: HWND,
         allow_web_message: bool,
     ) -> Result<WebViewTile, Win32Error> {
+        self.create_tile_with_certs(parent, allow_web_message, None)
+    }
+
+    pub fn create_tile_with_certs(
+        &self,
+        parent: HWND,
+        allow_web_message: bool,
+        cert_queue: Option<CertQueue>,
+    ) -> Result<WebViewTile, Win32Error> {
         let (tx, rx) = mpsc::channel();
         let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
             move |hr, ctrl| {
                 let _ = tx.send(hr.and_then(|_| {
-                    ctrl.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
+                    ctrl.ok_or_else(|| {
+                        windows::core::Error::from(windows::Win32::Foundation::E_POINTER)
+                    })
                 }));
                 Ok(())
             },
@@ -154,7 +406,6 @@ impl WebViewEnv {
             .ok_or_else(|| Win32Error::WebView2("Timed out creating WebView2 controller".into()))??;
         let webview = unsafe { controller.CoreWebView2()? };
 
-        // Harden WebView2 surface settings
         unsafe {
             let settings = webview.Settings()?;
             let _ = settings.SetAreHostObjectsAllowed(false);
@@ -175,9 +426,9 @@ impl WebViewEnv {
                 } else {
                     COREWEBVIEW2_COLOR {
                         A: 255,
-                        R: 0,
-                        G: 0,
-                        B: 0,
+                        R: 11,
+                        G: 11,
+                        B: 14,
                     }
                 };
                 let _ = ctrl2.SetDefaultBackgroundColor(bg);
@@ -190,7 +441,7 @@ impl WebViewEnv {
                 }
             }
             let _ = controller.SetIsVisible(true);
-            if let Ok(wv8) = webview.cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8>() {
+            if let Ok(wv8) = webview.cast::<ICoreWebView2_8>() {
                 let _ = wv8.SetIsMuted(true);
             }
         }
@@ -198,18 +449,27 @@ impl WebViewEnv {
         let loaded = Rc::new(Cell::new(false));
         let failed = Rc::new(Cell::new(false));
         let crashed = Rc::new(Cell::new(false));
+        let showing_error_card = Rc::new(Cell::new(false));
+        let website_fullscreen = Rc::new(Cell::new(false));
+        let auth_required = Rc::new(Cell::new(false));
+        let http_status = Rc::new(Cell::new(None::<i32>));
         let last_url = Rc::new(RefCell::new(String::new()));
+        let error_text = Rc::new(RefCell::new(String::new()));
 
-        // Enforce strict HTTP/HTTPS URL policy on wall panels
         if !allow_web_message {
+            // Strict HTTP/HTTPS policy (allow data: only when we intentionally display our error card)
+            let showing_err_c = showing_error_card.clone();
             let mut token = 0i64;
-            let nav_start = NavigationStartingEventHandler::create(Box::new(|_, args| {
+            let nav_start = NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut uri = windows::core::PWSTR::null();
                     unsafe {
                         if args.Uri(&mut uri).is_ok() && !uri.is_null() {
                             let s = webview2_com::take_pwstr(uri);
-                            if !Urls::web(&s) && s != "about:blank" {
+                            let allowed = Urls::web(&s)
+                                || s == "about:blank"
+                                || (showing_err_c.get() && s.starts_with("data:text/html"));
+                            if !allowed {
                                 let _ = args.SetCancel(true);
                             }
                         }
@@ -220,24 +480,325 @@ impl WebViewEnv {
             unsafe {
                 let _ = webview.add_NavigationStarting(&nav_start, &mut token);
             }
+
+            // Corporate TLS Certificate Error prompt (for internal self-signed / hostname-mismatch dashboards)
+            if let Some(queue) = cert_queue {
+                if let Ok(wv14) = webview.cast::<ICoreWebView2_14>() {
+                    let mut token = 0i64;
+                    let cert_handler =
+                        ServerCertificateErrorDetectedEventHandler::create(Box::new(
+                            move |_, args| {
+                                if let Some(args) = args {
+                                    unsafe {
+                                        let _ = args.SetAction(
+                                            COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL,
+                                        );
+                                        let mut uri_pw = windows::core::PWSTR::null();
+                                        let uri = if args.RequestUri(&mut uri_pw).is_ok()
+                                            && !uri_pw.is_null()
+                                        {
+                                            webview2_com::take_pwstr(uri_pw)
+                                        } else {
+                                            String::new()
+                                        };
+                                        let mut err_status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                                        let _ = args.ErrorStatus(&mut err_status);
+                                        let fingerprint = args
+                                            .ServerCertificate()
+                                            .ok()
+                                            .and_then(|cert| {
+                                                let mut pem_pw = windows::core::PWSTR::null();
+                                                if cert.ToPemEncoding(&mut pem_pw).is_ok()
+                                                    && !pem_pw.is_null()
+                                                {
+                                                    Some(sha256_fingerprint_from_pem(
+                                                        &webview2_com::take_pwstr(pem_pw),
+                                                    ))
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "Unavailable".into());
+                                        let authority = extract_host(&uri);
+                                        if let Ok(deferral) = args.GetDeferral() {
+                                            queue.borrow_mut().push(PendingCertRequest {
+                                                info: PendingCertInfo {
+                                                    id: Uuid::new_v4().to_string(),
+                                                    authority,
+                                                    uri,
+                                                    fingerprint,
+                                                    error_name: web_error_label(err_status)
+                                                        .to_string(),
+                                                },
+                                                args,
+                                                deferral,
+                                            });
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            },
+                        ));
+                    unsafe {
+                        let _ = wv14.add_ServerCertificateErrorDetected(&cert_handler, &mut token);
+                    }
+                }
+            }
+
+            // Dark Sign-In / SSO Popup Window (shares WebViewEnv session cookies!)
+            {
+                let env_c = self.env.clone();
+                let popups_c = self.popups.clone();
+                let mut token = 0i64;
+                let nw_handler = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    unsafe {
+                        let _ = args.SetHandled(true);
+                        let mut user_init = windows::core::BOOL(0);
+                        let _ = args.IsUserInitiated(&mut user_init);
+                        let mut uri_pw = windows::core::PWSTR::null();
+                        let uri = if args.Uri(&mut uri_pw).is_ok() && !uri_pw.is_null() {
+                            webview2_com::take_pwstr(uri_pw)
+                        } else {
+                            String::new()
+                        };
+                        if !user_init.as_bool() || !Urls::web(&uri) {
+                            return Ok(());
+                        }
+                        let Ok(deferral) = args.GetDeferral() else {
+                            return Ok(());
+                        };
+                        ensure_popup_class();
+                        let Ok(hinst) = GetModuleHandleW(None) else {
+                            let _ = deferral.Complete();
+                            return Ok(());
+                        };
+                        let title = HSTRING::from(format!("Sign in · {}", extract_host(&uri)));
+                        let Ok(popup_hwnd) = CreateWindowExW(
+                            Default::default(),
+                            POPUP_CLASS_NAME,
+                            PCWSTR(title.as_ptr()),
+                            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                            180,
+                            90,
+                            760,
+                            680,
+                            None,
+                            None,
+                            Some(hinst.into()),
+                            None,
+                        ) else {
+                            let _ = deferral.Complete();
+                            return Ok(());
+                        };
+                        apply_dark_chrome(popup_hwnd);
+                        let _ = ShowWindow(popup_hwnd, SW_SHOW);
+                        popups_c.borrow_mut().push(popup_hwnd);
+
+                        let args_c = args.clone();
+                        let popups_close = popups_c.clone();
+                        let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(
+                            Box::new(move |hr, ctrl| {
+                                if hr.is_ok() {
+                                    if let Some(ctrl) = ctrl {
+                                        if let Ok(wv) = ctrl.CoreWebView2() {
+                                            let mut r = RECT::default();
+                                            let _ = GetClientRect(popup_hwnd, &mut r);
+                                            let _ = ctrl.SetBounds(r);
+                                            let _ = ctrl.SetIsVisible(true);
+                                            if let Ok(s) = wv.Settings() {
+                                                let _ = s.SetAreHostObjectsAllowed(false);
+                                                let _ = s.SetIsWebMessageEnabled(false);
+                                                let _ = s.SetAreDevToolsEnabled(false);
+                                            }
+                                            let mut src_tok = 0i64;
+                                            let src_h = SourceChangedEventHandler::create(Box::new(
+                                                move |sender, _| {
+                                                    if let Some(wv) = sender {
+                                                        let mut pw = windows::core::PWSTR::null();
+                                                        if wv.Source(&mut pw).is_ok()
+                                                            && !pw.is_null()
+                                                        {
+                                                            let u = webview2_com::take_pwstr(pw);
+                                                            let t = HSTRING::from(format!(
+                                                                "Sign in · {}",
+                                                                extract_host(&u)
+                                                            ));
+                                                            let _ = SetWindowTextW(
+                                                                popup_hwnd,
+                                                                PCWSTR(t.as_ptr()),
+                                                            );
+                                                        }
+                                                    }
+                                                    Ok(())
+                                                },
+                                            ));
+                                            let _ = wv.add_SourceChanged(&src_h, &mut src_tok);
+
+                                            let mut close_tok = 0i64;
+                                            let pop_ref = popups_close.clone();
+                                            let close_h = WindowCloseRequestedEventHandler::create(
+                                                Box::new(move |_, _| {
+                                                    pop_ref
+                                                        .borrow_mut()
+                                                        .retain(|&h| h != popup_hwnd);
+                                                    let _ = DestroyWindow(popup_hwnd);
+                                                    Ok(())
+                                                }),
+                                            );
+                                            let _ = wv.add_WindowCloseRequested(
+                                                &close_h,
+                                                &mut close_tok,
+                                            );
+
+                                            let boxed = Box::new(PopupState {
+                                                controller: ctrl.clone(),
+                                            });
+                                            SetWindowLongPtrW(
+                                                popup_hwnd,
+                                                GWLP_USERDATA,
+                                                Box::into_raw(boxed) as isize,
+                                            );
+                                            let _ = args_c.SetNewWindow(&wv);
+                                        }
+                                    }
+                                }
+                                let _ = deferral.Complete();
+                                Ok(())
+                            }),
+                        );
+                        let _ = env_c.CreateCoreWebView2Controller(popup_hwnd, &ctrl_handler);
+                    }
+                    Ok(())
+                }));
+                unsafe {
+                    let _ = webview.add_NewWindowRequested(&nw_handler, &mut token);
+                }
+            }
+
+            // Track website-requested fullscreen element (e.g. YouTube/Grafana kiosk fullscreen)
+            {
+                let fs_c = website_fullscreen.clone();
+                let mut token = 0i64;
+                let fs_h = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                    move |sender, _| {
+                        if let Some(wv) = sender {
+                            let mut val = windows::core::BOOL(0);
+                            unsafe {
+                                if wv.ContainsFullScreenElement(&mut val).is_ok() {
+                                    fs_c.set(val.as_bool());
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                unsafe {
+                    let _ = webview.add_ContainsFullScreenElementChanged(&fs_h, &mut token);
+                }
+            }
         }
 
+        // Track SourceChanged so live address bar always reflects current URL
+        {
+            let last_url_c = last_url.clone();
+            let showing_err_c = showing_error_card.clone();
+            let mut token = 0i64;
+            let src_h = SourceChangedEventHandler::create(Box::new(move |wv, _| {
+                if !showing_err_c.get() {
+                    if let Some(wv) = wv {
+                        let mut uri = windows::core::PWSTR::null();
+                        unsafe {
+                            if wv.Source(&mut uri).is_ok() && !uri.is_null() {
+                                let s = webview2_com::take_pwstr(uri);
+                                if Urls::web(&s) {
+                                    *last_url_c.borrow_mut() = s;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            unsafe {
+                let _ = webview.add_SourceChanged(&src_h, &mut token);
+            }
+        }
+
+        // NavigationCompleted: capture HTTP status, error status, and render obsidian offline card on failure
         {
             let loaded_c = loaded.clone();
             let failed_c = failed.clone();
+            let showing_err_c = showing_error_card.clone();
+            let http_c = http_status.clone();
             let last_url_c = last_url.clone();
+            let err_text_c = error_text.clone();
+            let is_wall = !allow_web_message;
             let mut token = 0i64;
             let nav_done = NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
+                if showing_err_c.get() {
+                    // This completion is our own obsidian offline/error card finishing paint
+                    showing_err_c.set(false);
+                    return Ok(());
+                }
                 let mut is_ok = windows::core::BOOL(0);
-                let ok = args
-                    .is_some_and(|a| unsafe { a.IsSuccess(&mut is_ok).is_ok() } && is_ok.as_bool());
-                loaded_c.set(ok);
-                failed_c.set(!ok);
-                if let Some(wv) = wv {
+                let mut web_err = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                let mut status_code: Option<i32> = None;
+                if let Some(ref a) = args {
+                    unsafe {
+                        let _ = a.IsSuccess(&mut is_ok);
+                        let _ = a.WebErrorStatus(&mut web_err);
+                        if let Ok(a2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                            let mut code = 0i32;
+                            if a2.HttpStatusCode(&mut code).is_ok() && code > 0 {
+                                status_code = Some(code);
+                            }
+                        }
+                    }
+                }
+                http_c.set(status_code);
+                let ok = is_ok.as_bool();
+                if let Some(ref wv) = wv {
                     let mut uri = windows::core::PWSTR::null();
                     unsafe {
                         if wv.Source(&mut uri).is_ok() && !uri.is_null() {
-                            *last_url_c.borrow_mut() = webview2_com::take_pwstr(uri);
+                            let s = webview2_com::take_pwstr(uri);
+                            if Urls::web(&s) {
+                                *last_url_c.borrow_mut() = s;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    loaded_c.set(true);
+                    failed_c.set(false);
+                    err_text_c.borrow_mut().clear();
+                } else if web_err == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    // User clicked Stop or superseded by newer navigation — do not show error card
+                    loaded_c.set(false);
+                } else {
+                    let reason = match status_code {
+                        Some(code) if code >= 400 => format!("HTTP {code} · {}", web_error_label(web_err)),
+                        _ => web_error_label(web_err).to_string(),
+                    };
+                    loaded_c.set(false);
+                    failed_c.set(true);
+                    *err_text_c.borrow_mut() = reason.clone();
+                    if is_wall {
+                        if let Some(wv) = wv {
+                            let cur = last_url_c.borrow().clone();
+                            let card = render_error_card_html(
+                                &cur,
+                                &reason,
+                                "Automatic retry is scheduled · Click Reload in Studio to retry now",
+                            );
+                            showing_err_c.set(true);
+                            let wide = HSTRING::from(card);
+                            unsafe {
+                                let _ = wv.NavigateToString(PCWSTR(wide.as_ptr()));
+                            }
                         }
                     }
                 }
@@ -251,10 +812,12 @@ impl WebViewEnv {
         {
             let failed_c = failed.clone();
             let crashed_c = crashed.clone();
+            let err_text_c = error_text.clone();
             let mut token = 0i64;
             let proc_failed = ProcessFailedEventHandler::create(Box::new(move |_, _| {
                 failed_c.set(true);
                 crashed_c.set(true);
+                *err_text_c.borrow_mut() = "Renderer process crashed (auto-recovering)".into();
                 Ok(())
             }));
             unsafe {
@@ -268,21 +831,22 @@ impl WebViewEnv {
             loaded,
             failed,
             crashed,
+            showing_error_card,
+            website_fullscreen,
+            auth_required,
+            http_status,
             suspended: Cell::new(false),
             reduced_motion: Cell::new(false),
             last_url,
+            error_text,
         })
     }
 
     /// Captures a standby JPEG thumbnail for a URL using a transient offscreen Win32 WebView2 window
     /// that is destroyed immediately after capture (zero lingering memory).
     pub fn capture_standby_jpeg(&self, url: &str, zoom: f64) -> Result<Vec<u8>, Win32Error> {
-        use base64::Engine;
-        use windows::core::w;
-        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP,
+            SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         };
 
         if !Urls::web(url) {
@@ -315,16 +879,17 @@ impl WebViewEnv {
             unsafe {
                 let _ = tile.controller.SetZoomFactor(zoom.clamp(0.5, 2.0));
                 if let Ok(wv19) = tile.webview.cast::<ICoreWebView2_19>() {
-                    let _ = wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                    let _ = wv19
+                        .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
                 }
             }
             tile.navigate(url)?;
-            let ok = pump_until(Duration::from_secs(9), || tile.is_loaded() || tile.is_failed());
+            let ok = pump_until(Duration::from_secs(6), || tile.is_loaded() || tile.is_failed());
             if !ok || tile.is_failed() {
                 tile.close();
                 return Err(Win32Error::WebView2("Standby preview navigation failed".into()));
             }
-            pump_for(Duration::from_millis(750));
+            pump_for(Duration::from_millis(650));
             let b64 = tile.capture_jpeg_base64()?;
             tile.close();
             base64::engine::general_purpose::STANDARD
@@ -345,9 +910,14 @@ pub struct WebViewTile {
     loaded: Rc<Cell<bool>>,
     failed: Rc<Cell<bool>>,
     crashed: Rc<Cell<bool>>,
+    showing_error_card: Rc<Cell<bool>>,
+    website_fullscreen: Rc<Cell<bool>>,
+    auth_required: Rc<Cell<bool>>,
+    http_status: Rc<Cell<Option<i32>>>,
     suspended: Cell<bool>,
     reduced_motion: Cell<bool>,
     last_url: Rc<RefCell<String>>,
+    error_text: Rc<RefCell<String>>,
 }
 
 impl WebViewTile {
@@ -363,13 +933,76 @@ impl WebViewTile {
         self.crashed.get()
     }
 
+    pub fn is_website_fullscreen(&self) -> bool {
+        self.website_fullscreen.get()
+    }
+
+    pub fn is_auth_required(&self) -> bool {
+        self.auth_required.get()
+    }
+
+    pub fn set_auth_required(&self, auth: bool) {
+        self.auth_required.set(auth);
+    }
+
     pub fn current_url(&self) -> String {
         self.last_url.borrow().clone()
     }
 
+    pub fn http_status(&self) -> Option<i32> {
+        self.http_status.get()
+    }
+
+    pub fn error_text(&self) -> String {
+        self.error_text.borrow().clone()
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        let mut b = windows::core::BOOL(0);
+        unsafe { self.webview.CanGoBack(&mut b).is_ok() && b.as_bool() }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        let mut b = windows::core::BOOL(0);
+        unsafe { self.webview.CanGoForward(&mut b).is_ok() && b.as_bool() }
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        if self.crashed.get() {
+            "Crashed"
+        } else if self.auth_required.get() {
+            "Auth required"
+        } else if self.failed.get() {
+            "Offline"
+        } else if self.loaded.get() {
+            "Loaded"
+        } else {
+            "Loading"
+        }
+    }
+
+    pub fn snapshot(&self, clean: bool, retry_attempts: usize, probe_health: String) -> TileStatusSnapshot {
+        TileStatusSnapshot {
+            state: self.state_label().to_string(),
+            current_url: self.current_url(),
+            http_status: self.http_status(),
+            error_text: self.error_text(),
+            auth_required: self.is_auth_required(),
+            can_go_back: self.can_go_back(),
+            can_go_forward: self.can_go_forward(),
+            website_fullscreen: self.is_website_fullscreen(),
+            clean,
+            retry_attempts,
+            probe_health,
+        }
+    }
+
     pub fn navigate(&self, url: &str) -> Result<(), Win32Error> {
+        self.showing_error_card.set(false);
         self.loaded.set(false);
         self.failed.set(false);
+        self.error_text.borrow_mut().clear();
+        *self.last_url.borrow_mut() = url.to_string();
         let wide = HSTRING::from(url);
         unsafe {
             self.webview.Navigate(PCWSTR(wide.as_ptr()))?;
@@ -388,12 +1021,57 @@ impl WebViewTile {
     }
 
     pub fn reload(&self) -> Result<(), Win32Error> {
+        let cur = self.current_url();
+        if self.failed.get() && Urls::web(&cur) {
+            return self.navigate(&cur);
+        }
         self.loaded.set(false);
         self.failed.set(false);
         unsafe {
             self.webview.Reload()?;
         }
         Ok(())
+    }
+
+    pub fn go_back(&self) {
+        if self.can_go_back() {
+            unsafe {
+                let _ = self.webview.GoBack();
+            }
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if self.can_go_forward() {
+            unsafe {
+                let _ = self.webview.GoForward();
+            }
+        }
+    }
+
+    pub fn stop_loading(&self) {
+        unsafe {
+            let _ = self.webview.Stop();
+        }
+    }
+
+    pub fn exit_website_fullscreen(&self) {
+        if self.website_fullscreen.get() {
+            let _ = self.eval_js(
+                "if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});",
+                Duration::from_secs(2),
+            );
+            self.website_fullscreen.set(false);
+        }
+    }
+
+    pub fn clear_certificate_approvals(&self) {
+        if let Ok(wv14) = self.webview.cast::<ICoreWebView2_14>() {
+            let h = ClearServerCertificateErrorActionsCompletedHandler::create(Box::new(|_| Ok(())));
+            unsafe {
+                let _ = wv14.ClearServerCertificateErrorActions(&h);
+            }
+        }
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -565,6 +1243,23 @@ impl WebViewTile {
             .and_then(|d| d.as_str())
             .map(|s| s.to_string())
             .ok_or_else(|| Win32Error::WebView2("Missing screenshot data".into()))
+    }
+
+    pub fn capture_png_bytes(&self) -> Result<Vec<u8>, Win32Error> {
+        let raw = self.call_cdp(
+            "Page.captureScreenshot",
+            r#"{"format":"png"}"#,
+            Duration::from_secs(5),
+        )?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| Win32Error::WebView2(format!("Invalid screenshot JSON: {e}")))?;
+        let b64 = val
+            .get("data")
+            .and_then(|d| d.as_str())
+            .ok_or_else(|| Win32Error::WebView2("Missing screenshot data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| Win32Error::WebView2(format!("Invalid PNG base64: {e}")))
     }
 
     pub fn post_web_message_json(&self, json: &str) -> Result<(), Win32Error> {

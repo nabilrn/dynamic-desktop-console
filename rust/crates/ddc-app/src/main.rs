@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -12,12 +12,15 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
-use ddc_core::{Bounds, DesktopViewport, GridSize, Panel, Profile, ProfileStore, Urls, ViewportMode};
+use ddc_core::{
+    Bounds, DesktopViewport, GridSize, Panel, Profile, ProfileStore, Urls, ViewportFit,
+    ViewportMode,
+};
 use ddc_win32::displays::{apply_dark_chrome, enable_per_monitor_v2_dpi, read_displays, DisplayInfo};
 use ddc_win32::telemetry::TelemetrySampler;
 use ddc_win32::wall::{show_identify_overlays, NativeWall, WallTickResult};
 use ddc_win32::webview::{init_com_sta, pump_for, pump_until, WebViewEnv, WebViewTile};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use windows::core::{w, PCWSTR};
@@ -29,18 +32,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowRect, IsZoomed, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    GetWindowRect, IsZoomed, KillTimer, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW,
     SetTimer, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTBOTTOM,
     HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, ICON_BIG, ICON_SMALL, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE, WM_TIMER,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_SYSMENU, WS_THICKFRAME,
+    HTTOPRIGHT, HWND_BOTTOM, ICON_BIG, ICON_SMALL, MINMAXINFO, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETICON, WM_SIZE,
+    WM_TIMER, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const STUDIO_HTML: &str = include_str!("../ui/studio.html");
 const TELEMETRY_TIMER_ID: usize = 1001;
+const PREVIEW_TIMER_ID: usize = 1002;
 const RESIZE_BORDER_PX: i32 = 6;
 
 struct AppState {
@@ -55,6 +59,12 @@ struct AppState {
     wall: Option<NativeWall>,
     sampler: TelemetrySampler,
     thumbs: HashMap<String, String>,
+    previews_enabled: bool,
+    preview_queue: VecDeque<(String, f64)>,
+    preview_busy: bool,
+    preview_notify_done: bool,
+    live_preview_cursor: usize,
+    auto_resume_target: Option<String>,
 }
 
 thread_local! {
@@ -123,19 +133,91 @@ fn save_preview_disk(root: &Path, url: &str, zoom: f64, jpeg_bytes: &[u8]) {
     }
 }
 
-fn push_state(st: &AppState, notice: Option<&str>, clear_thumbs: bool) {
-    let payload = json!({
-        "type": "state",
-        "displays": st.displays,
-        "profiles": st.profiles,
-        "active": st.active,
-        "wallLive": st.wall.is_some(),
-        "focusSlot": st.wall.as_ref().and_then(|w| w.focus_slot()),
-        "thumbs": st.thumbs,
-        "clearThumbs": clear_thumbs,
-        "notice": notice,
-    });
-    let _ = st.controller.post_web_message_json(&payload.to_string());
+fn arm_preview_timer(hwnd: HWND) {
+    unsafe {
+        let _ = SetTimer(Some(hwnd), PREVIEW_TIMER_ID, 200, None);
+    }
+}
+
+fn stop_preview_timer(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), PREVIEW_TIMER_ID);
+    }
+}
+
+fn enqueue_standby_previews(st: &mut AppState, include_cached: bool) {
+    if !st.previews_enabled || st.wall.is_some() {
+        return;
+    }
+    let mut seen = Vec::new();
+    for p in &st.active.panels {
+        if p.slot.is_none() || !Urls::web(&p.startup_url) {
+            continue;
+        }
+        if !include_cached && st.thumbs.contains_key(&p.startup_url) {
+            continue;
+        }
+        if seen.iter().any(|u: &String| u == &p.startup_url) {
+            continue;
+        }
+        seen.push(p.startup_url.clone());
+        if !st
+            .preview_queue
+            .iter()
+            .any(|(u, _)| u == &p.startup_url)
+        {
+            st.preview_queue.push_back((p.startup_url.clone(), p.zoom));
+        }
+    }
+    if !st.preview_queue.is_empty() {
+        arm_preview_timer(st.hwnd);
+    }
+}
+
+fn push_state(st: &AppState, notice: Option<&str>, clear_thumbs: bool, force_form_sync: bool) {
+    let tile_states: Map<String, Value> = st
+        .wall
+        .as_ref()
+        .map(|w| {
+            w.tile_snapshots()
+                .into_iter()
+                .filter_map(|(slot, snap)| {
+                    serde_json::to_value(snap)
+                        .ok()
+                        .map(|v| (slot.to_string(), v))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut obj = Map::new();
+    obj.insert("type".into(), json!("state"));
+    obj.insert("displays".into(), json!(st.displays));
+    obj.insert("profiles".into(), json!(st.profiles));
+    obj.insert("active".into(), json!(st.active));
+    obj.insert("wallLive".into(), json!(st.wall.is_some()));
+    obj.insert(
+        "focusSlot".into(),
+        json!(st.wall.as_ref().and_then(|w| w.focus_slot())),
+    );
+    obj.insert(
+        "anyWebsiteFs".into(),
+        json!(st.wall.as_ref().is_some_and(|w| w.any_website_fullscreen())),
+    );
+    obj.insert("tileStates".into(), Value::Object(tile_states));
+    obj.insert("thumbs".into(), json!(st.thumbs));
+    obj.insert("clearThumbs".into(), json!(clear_thumbs));
+    obj.insert(
+        "previewBusy".into(),
+        json!(!st.preview_queue.is_empty() || st.preview_busy),
+    );
+    obj.insert("forceFormSync".into(), json!(force_form_sync));
+    if let Some(n) = notice {
+        obj.insert("notice".into(), json!(n));
+    }
+    let _ = st
+        .controller
+        .post_web_message_json(&Value::Object(obj).to_string());
 }
 
 fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
@@ -148,11 +230,16 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
 
     match cmd {
         "init" => {
-            push_state(st, Some(""), false);
+            enqueue_standby_previews(st, false);
+            push_state(st, Some(""), false, true);
             let tel = st.sampler.sample();
-            let _ = st
-                .controller
-                .post_web_message_json(&json!({ "type": "telemetry", "telemetry": tel }).to_string());
+            let _ = st.controller.post_web_message_json(
+                &json!({ "type": "telemetry", "telemetry": tel }).to_string(),
+            );
+            let maximized = unsafe { IsZoomed(st.hwnd).as_bool() };
+            let _ = st.controller.post_web_message_json(
+                &json!({ "type": "windowState", "maximized": maximized }).to_string(),
+            );
         }
         "winDrag" => unsafe {
             let hwnd = st.hwnd;
@@ -172,17 +259,18 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
         },
         "winMax" => unsafe {
             let hwnd = st.hwnd;
-            let cmd = if IsZoomed(hwnd).as_bool() {
+            let sw = if IsZoomed(hwnd).as_bool() {
                 SW_RESTORE
             } else {
                 SW_MAXIMIZE
             };
             drop(guard);
-            let _ = ShowWindow(hwnd, cmd);
+            let _ = ShowWindow(hwnd, sw);
             sync_controller_bounds(hwnd);
         },
         "winClose" => unsafe {
             let hwnd = st.hwnd;
+            stop_preview_timer(hwnd);
             if let Some(wall) = st.wall.take() {
                 wall.close();
             }
@@ -195,73 +283,74 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             drop(guard);
             show_identify_overlays(&list, Duration::from_millis(2200));
         }
+        "setPreviewsEnabled" => {
+            let enabled = msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            st.previews_enabled = enabled;
+            if !enabled {
+                st.preview_queue.clear();
+                stop_preview_timer(st.hwnd);
+            } else {
+                enqueue_standby_previews(st, false);
+            }
+            push_state(st, None, false, false);
+        }
         "refresh" => {
             st.displays = read_displays();
-            let mut captured = 0usize;
             if let Some(ref wall) = st.wall {
-                for p in &st.active.panels {
-                    if let Some(slot) = p.slot {
-                        if let Some(tile) = wall.tile_at(slot) {
-                            if let Ok(b64) = tile.capture_jpeg_base64() {
-                                if let Ok(bytes) =
-                                    base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
-                                {
-                                    save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
+                let mut captured = 0usize;
+                if st.previews_enabled {
+                    for p in &st.active.panels {
+                        if let Some(slot) = p.slot {
+                            if let Some(tile) = wall.tile_at(slot) {
+                                if tile.is_loaded() {
+                                    if let Ok(b64) = tile.capture_jpeg_base64() {
+                                        if let Ok(bytes) =
+                                            base64::engine::general_purpose::STANDARD
+                                                .decode(b64.as_bytes())
+                                        {
+                                            save_preview_disk(&st.root, &p.startup_url, p.zoom, &bytes);
+                                        }
+                                        st.thumbs.insert(
+                                            p.startup_url.clone(),
+                                            format!("data:image/jpeg;base64,{b64}"),
+                                        );
+                                        captured += 1;
+                                    }
                                 }
-                                st.thumbs.insert(
-                                    p.startup_url.clone(),
-                                    format!("data:image/jpeg;base64,{b64}"),
-                                );
-                                captured += 1;
                             }
                         }
                     }
                 }
                 let note = if captured > 0 {
-                    format!("Displays & {captured} preview(s) refreshed.")
+                    format!("Displays & {captured} live preview(s) refreshed.")
                 } else {
                     "Displays refreshed.".to_string()
                 };
-                push_state(st, Some(&note), false);
+                push_state(st, Some(&note), false, false);
             } else {
-                let env = st.env.clone();
-                let root = st.root.clone();
-                let targets: Vec<(String, f64)> = st
-                    .active
-                    .panels
-                    .iter()
-                    .filter(|p| p.slot.is_some() && Urls::web(&p.startup_url))
-                    .map(|p| (p.startup_url.clone(), p.zoom))
-                    .collect();
-                drop(guard);
-
-                let mut fresh = Vec::new();
-                for (url, zoom) in targets {
-                    if let Ok(bytes) = env.capture_standby_jpeg(&url, zoom) {
-                        save_preview_disk(&root, &url, zoom, &bytes);
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        fresh.push((url, format!("data:image/jpeg;base64,{b64}")));
-                    }
-                }
-
-                let mut guard2 = app.borrow_mut();
-                let st2 = &mut *guard2;
-                let count = fresh.len();
-                for (url, data_url) in fresh {
-                    st2.thumbs.insert(url, data_url);
-                }
-                let note = if count > 0 {
-                    format!("Displays & {count} preview(s) refreshed.")
+                st.preview_queue.clear();
+                enqueue_standby_previews(st, true);
+                st.preview_notify_done = !st.preview_queue.is_empty();
+                let note = if !st.preview_queue.is_empty() {
+                    format!(
+                        "Displays refreshed — updating {} standby preview(s)...",
+                        st.preview_queue.len()
+                    )
                 } else {
                     "Displays refreshed.".to_string()
                 };
-                push_state(st2, Some(&note), false);
+                push_state(st, Some(&note), false, false);
             }
         }
         "newProfile" => {
             st.active = Profile::default();
             st.thumbs.clear();
-            push_state(st, Some("Created new unsaved layout."), true);
+            st.preview_queue.clear();
+            stop_preview_timer(st.hwnd);
+            if let Some(ref mut wall) = st.wall {
+                let _ = wall.sync(&st.active);
+            }
+            push_state(st, Some("Created new unsaved layout."), true, true);
         }
         "selectProfile" => {
             if let Some(id_str) = msg.get("id").and_then(|v| v.as_str()) {
@@ -269,26 +358,70 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     if let Some(found) = st.profiles.iter().find(|p| p.id == id).cloned() {
                         st.active = found;
                         st.thumbs = load_cached_thumbs(&st.active, &st.root);
+                        st.preview_queue.clear();
                         if let Some(ref mut wall) = st.wall {
                             let _ = wall.sync(&st.active);
+                        } else {
+                            enqueue_standby_previews(st, false);
                         }
-                        push_state(st, Some(""), true);
+                        push_state(st, Some(""), true, true);
                     }
                 }
             }
         }
         "saveProfile" => {
             if let Some(prof_val) = msg.get("profile") {
-                if let Ok(prof) = serde_json::from_value::<Profile>(prof_val.clone()) {
+                if let Ok(mut prof) = serde_json::from_value::<Profile>(prof_val.clone()) {
+                    let trimmed = prof.name.trim().to_string();
+                    prof.name = if trimmed.is_empty() {
+                        "Operations wall".to_string()
+                    } else {
+                        trimmed
+                    };
                     st.active = prof;
+                } else if let Some(obj) = prof_val.as_object() {
+                    if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() {
+                            st.active.name = trimmed.to_string();
+                        }
+                    }
+                    if let Some(target) = obj.get("target") {
+                        st.active.target = target.as_str().map(String::from);
+                    }
                 }
             }
             match st.store.save(&st.active) {
                 Ok(_) => {
                     st.profiles = load_all_profiles(&st.store);
-                    push_state(st, Some("Layout saved."), false);
+                    push_state(st, Some("Layout saved."), false, true);
                 }
-                Err(e) => push_state(st, Some(&format!("Save failed: {e}")), false),
+                Err(e) => push_state(st, Some(&format!("Save failed: {e}")), false, false),
+            }
+        }
+        "saveProfileCopy" => {
+            let mut copy = st.active.clone();
+            copy.id = Uuid::new_v4();
+            let requested = msg
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            copy.name = if requested.is_empty() {
+                format!("{} copy", st.active.name)
+            } else {
+                requested.to_string()
+            };
+            for p in &mut copy.panels {
+                p.id = Uuid::new_v4();
+            }
+            match st.store.save(&copy) {
+                Ok(_) => {
+                    st.active = copy;
+                    st.profiles = load_all_profiles(&st.store);
+                    push_state(st, Some("Saved layout copy."), false, true);
+                }
+                Err(e) => push_state(st, Some(&format!("Save copy failed: {e}")), false, false),
             }
         }
         "deleteProfile" => {
@@ -299,8 +432,14 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     if st.active.id == id {
                         st.active = st.profiles.first().cloned().unwrap_or_default();
                         st.thumbs = load_cached_thumbs(&st.active, &st.root);
+                        st.preview_queue.clear();
+                        if let Some(ref mut wall) = st.wall {
+                            let _ = wall.sync(&st.active);
+                        } else {
+                            enqueue_standby_previews(st, false);
+                        }
                     }
-                    push_state(st, Some("Layout deleted."), true);
+                    push_state(st, Some("Layout deleted."), true, true);
                 }
             }
         }
@@ -311,11 +450,46 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 if let Some(ref mut wall) = st.wall {
                     let _ = wall.sync(&st.active);
                 }
-                push_state(st, Some(""), false);
+                push_state(st, Some(""), false, false);
+            }
+        }
+        "suggestGrid" => {
+            st.displays = read_displays();
+            if let Some(inches) = msg.get("inches").and_then(|v| v.as_f64()) {
+                if inches.is_finite() && inches > 0.0 && inches <= 1000.0 {
+                    st.active.inches = Some(inches);
+                }
+            }
+            let display_id = msg.get("displayId").and_then(|v| v.as_str()).unwrap_or("");
+            let disp = st
+                .displays
+                .iter()
+                .find(|d| d.id == display_id)
+                .or_else(|| st.displays.iter().find(|d| !d.primary))
+                .or_else(|| st.displays.first())
+                .cloned();
+            if let Some(d) = disp {
+                let suggested = GridSize::suggest(d.area, st.active.inches.or(d.inches));
+                if st.active.resize(suggested).is_ok() {
+                    if let Some(ref mut wall) = st.wall {
+                        let _ = wall.sync(&st.active);
+                    }
+                    push_state(
+                        st,
+                        Some(&format!("Suggested grid applied: {suggested}")),
+                        false,
+                        false,
+                    );
+                }
+            } else {
+                push_state(st, Some("No display detected to suggest grid."), false, false);
             }
         }
         "applyPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if slot < 0 || slot >= st.active.layout.count() {
+                return;
+            }
             let name = msg
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -333,15 +507,80 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(1.0)
                 .clamp(0.5, 2.0);
+            let vp_mode = match msg.get("viewportMode").and_then(|v| v.as_i64()).unwrap_or(0) {
+                1 => ViewportMode::Native,
+                _ => ViewportMode::VirtualDesktop,
+            };
+            let vp_width = msg
+                .get("viewportWidth")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1920)
+                .clamp(320, 8192) as i32;
+            let vp_height = msg
+                .get("viewportHeight")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(1080)
+                .clamp(200, 8192) as i32;
+            let vp_fit = match msg.get("viewportFit").and_then(|v| v.as_i64()).unwrap_or(0) {
+                1 => ViewportFit::ShrinkOnly,
+                _ => ViewportFit::Contain,
+            };
+            let probe_url = msg
+                .get("healthProbeUrl")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let probe_interval = msg
+                .get("healthProbeIntervalSeconds")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(30)
+                .clamp(15, 3600) as i32;
+            let refresh_seconds = msg
+                .get("refreshSeconds")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32;
+
             if !Urls::startup(&url) {
                 push_state(
                     st,
                     Some("Invalid URL (use clean http:// or https:// without tokens)."),
                     false,
+                    false,
                 );
                 return;
             }
+            if !probe_url.is_empty() && !Urls::startup(&probe_url) {
+                push_state(
+                    st,
+                    Some("Invalid health probe URL (use clean http:// or https://)."),
+                    false,
+                    false,
+                );
+                return;
+            }
+            if refresh_seconds < 0 || (refresh_seconds > 0 && refresh_seconds < 60) {
+                push_state(
+                    st,
+                    Some("Auto-reload must be 0 (off) or at least 60 seconds."),
+                    false,
+                    false,
+                );
+                return;
+            }
+
+            let viewport = DesktopViewport {
+                mode: vp_mode,
+                width: vp_width,
+                height: vp_height,
+                fit: vp_fit,
+            };
+
+            let mut changed_preview_target = false;
             if let Some(existing) = st.active.panels.iter_mut().find(|p| p.slot == Some(slot)) {
+                if existing.startup_url != url || (existing.zoom - zoom).abs() > 0.001 {
+                    changed_preview_target = true;
+                }
                 existing.name = if name.is_empty() {
                     format!("Panel {}", slot + 1)
                 } else {
@@ -349,7 +588,12 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 };
                 existing.startup_url = url.clone();
                 existing.zoom = zoom;
+                existing.viewport = viewport;
+                existing.health_probe_url = probe_url;
+                existing.health_probe_interval_seconds = probe_interval;
+                existing.refresh_seconds = refresh_seconds;
             } else {
+                changed_preview_target = true;
                 st.active.panels.push(Panel {
                     home: slot,
                     slot: Some(slot),
@@ -360,29 +604,67 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                     },
                     startup_url: url.clone(),
                     zoom,
+                    viewport,
+                    health_probe_url: probe_url,
+                    health_probe_interval_seconds: probe_interval,
+                    refresh_seconds,
                     ..Default::default()
                 });
+            }
+
+            if changed_preview_target {
+                st.thumbs.remove(&url);
+                if st.wall.is_none() && st.previews_enabled {
+                    st.preview_queue.push_back((url, zoom));
+                    arm_preview_timer(st.hwnd);
+                }
             }
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.sync(&st.active);
             }
-            push_state(st, Some("Panel applied. Save layout to keep changes."), false);
+            push_state(
+                st,
+                Some("Panel applied. Save layout to keep changes."),
+                false,
+                true,
+            );
         }
         "duplicatePanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             let count = st.active.layout.count();
-            let src = st.active.panels.iter().find(|p| p.slot == Some(slot)).cloned();
+            let src = st
+                .active
+                .panels
+                .iter()
+                .find(|p| p.slot == Some(slot))
+                .cloned();
             let empty = (0..count).find(|s| !st.active.panels.iter().any(|p| p.slot == Some(*s)));
-            if let (Some(src), Some(dst)) = (src, empty) {
-                let mut copy = src;
-                copy.id = Uuid::new_v4();
-                copy.home = dst;
-                copy.slot = Some(dst);
-                st.active.panels.push(copy);
-                if let Some(ref mut wall) = st.wall {
-                    let _ = wall.sync(&st.active);
+            match (src, empty) {
+                (Some(src), Some(dst)) => {
+                    let mut copy = src;
+                    copy.id = Uuid::new_v4();
+                    copy.home = dst;
+                    copy.slot = Some(dst);
+                    st.active.panels.push(copy);
+                    if let Some(ref mut wall) = st.wall {
+                        let _ = wall.sync(&st.active);
+                    }
+                    push_state(
+                        st,
+                        Some("Panel duplicated (shares browser session)."),
+                        false,
+                        false,
+                    );
                 }
-                push_state(st, Some("Panel duplicated (shares browser session)."), false);
+                (Some(_), None) => {
+                    push_state(
+                        st,
+                        Some("No empty panel slot available in current grid."),
+                        false,
+                        false,
+                    );
+                }
+                _ => {}
             }
         }
         "clearPanel" => {
@@ -391,7 +673,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.sync(&st.active);
             }
-            push_state(st, Some("Panel cleared."), false);
+            push_state(st, Some("Panel cleared."), false, true);
         }
         "updateSettings" => {
             if let Some(pm) = msg.get("performanceMode").and_then(|v| v.as_bool()) {
@@ -409,10 +691,19 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(r) = msg.get("autoResume").and_then(|v| v.as_bool()) {
                 st.active.auto_resume = r;
             }
+            if let Some(inches_val) = msg.get("inches") {
+                if inches_val.is_null() {
+                    st.active.inches = None;
+                } else if let Some(v) = inches_val.as_f64() {
+                    if v.is_finite() && v > 0.0 && v <= 1000.0 {
+                        st.active.inches = Some(v);
+                    }
+                }
+            }
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.arrange(&st.active);
             }
-            push_state(st, Some("Settings updated."), false);
+            push_state(st, Some("Settings updated."), false, false);
         }
         "goLive" => {
             let display_id = msg.get("displayId").and_then(|v| v.as_str()).unwrap_or("");
@@ -427,9 +718,13 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 .find(|d| d.id == display_id && (!d.primary || allow_primary))
                 .cloned()
             else {
-                push_state(st, Some("Select a valid display first."), false);
+                push_state(st, Some("Select a valid display first."), false, false);
                 return;
             };
+            st.active.target = Some(target.id.clone());
+            st.auto_resume_target = None;
+            st.preview_queue.clear();
+            stop_preview_timer(st.hwnd);
             if let Some(old) = st.wall.take() {
                 old.close();
             }
@@ -437,16 +732,17 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 Ok(mut wall) => {
                     let _ = wall.sync(&st.active);
                     st.wall = Some(wall);
-                    push_state(st, Some("Wall is live."), false);
+                    push_state(st, Some("Wall is live."), false, false);
                 }
-                Err(e) => push_state(st, Some(&format!("Failed to start wall: {e}")), false),
+                Err(e) => push_state(st, Some(&format!("Failed to start wall: {e}")), false, false),
             }
         }
         "stopWall" => {
+            st.auto_resume_target = None;
             if let Some(wall) = st.wall.take() {
                 wall.close();
             }
-            push_state(st, Some("Wall stopped."), false);
+            push_state(st, Some("Wall stopped."), false, false);
         }
         "focusPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).map(|s| s as i32);
@@ -454,12 +750,115 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
             if let Some(ref mut wall) = st.wall {
                 let _ = wall.focus_panel(slot, &active);
             }
-            push_state(st, Some(""), false);
+            push_state(st, None, false, false);
+        }
+        "liveGo" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let url = msg
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if let Some(ref mut wall) = st.wall {
+                if wall.go_url(slot, url) {
+                    push_state(st, Some("Navigating panel..."), false, false);
+                } else {
+                    push_state(
+                        st,
+                        Some("Enter a valid http:// or https:// URL."),
+                        false,
+                        false,
+                    );
+                }
+            }
+        }
+        "liveBack" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if let Some(ref wall) = st.wall {
+                wall.go_back(slot);
+                push_state(st, None, false, false);
+            }
+        }
+        "liveForward" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if let Some(ref wall) = st.wall {
+                wall.go_forward(slot);
+                push_state(st, None, false, false);
+            }
+        }
+        "liveStop" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if let Some(ref wall) = st.wall {
+                wall.stop_loading(slot);
+                push_state(st, Some("Stopped panel loading."), false, false);
+            }
         }
         "reloadPanel" => {
             let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            if let Some(ref wall) = st.wall {
+            if let Some(ref mut wall) = st.wall {
                 wall.reload_slot(slot);
+                push_state(st, Some("Reloading panel..."), false, false);
+            }
+        }
+        "toggleAuth" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if let Some(ref wall) = st.wall {
+                let auth = wall.toggle_auth(slot);
+                let note = if auth {
+                    "Marked auth required (auto-retry paused until cleared)."
+                } else {
+                    "Authentication flag cleared."
+                };
+                push_state(st, Some(note), false, false);
+            }
+        }
+        "syncSession" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            if let Some(ref mut wall) = st.wall {
+                let count = wall.reload_others_to_startup(slot);
+                push_state(
+                    st,
+                    Some(&format!("Synced shared session to {count} other panel(s).")),
+                    false,
+                    false,
+                );
+            }
+        }
+        "toggleClean" => {
+            let slot = msg.get("slot").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let mut next_clean = true;
+            if let Some(panel) = st.active.panels.iter_mut().find(|p| p.slot == Some(slot)) {
+                panel.clean = !panel.clean;
+                next_clean = panel.clean;
+            }
+            if let Some(ref mut wall) = st.wall {
+                let _ = wall.toggle_clean(slot);
+            }
+            let note = if next_clean {
+                "Segment fullscreen enabled."
+            } else {
+                "Windowed panel mode enabled."
+            };
+            push_state(st, Some(note), false, false);
+        }
+        "exitWebsiteFullscreen" => {
+            if let Some(ref wall) = st.wall {
+                wall.exit_all_website_fullscreen();
+                push_state(st, Some("Exited website fullscreen."), false, false);
+            }
+        }
+        "resolveCert" => {
+            let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let approve = msg.get("approve").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some(ref mut wall) = st.wall {
+                if wall.resolve_cert(id, approve) {
+                    let note = if approve {
+                        "TLS certificate trusted for this session."
+                    } else {
+                        "TLS certificate rejected."
+                    };
+                    push_state(st, Some(note), false, false);
+                }
             }
         }
         "exportDiagnostics" => {
@@ -471,6 +870,7 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 .unwrap_or(0);
             let dst = diag_dir.join(format!("ddc-v2-diag-{ts}.json"));
             let tel = st.sampler.sample();
+            let tile_states = st.wall.as_ref().map(|w| w.tile_snapshots());
             let bundle = json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "engine": "rust-win32-webview2",
@@ -482,24 +882,42 @@ fn handle_command(app: &Rc<RefCell<AppState>>, raw_json: &str) {
                 "performanceMode": st.active.performance_mode,
                 "renderScalePercent": st.active.render_scale_percent,
                 "recycleHours": st.active.recycle_hours,
+                "tileStates": tile_states,
                 "telemetry": tel,
             });
-            match fs::write(&dst, serde_json::to_string_pretty(&bundle).unwrap_or_default()) {
-                Ok(_) => push_state(st, Some(&format!("Diagnostics exported to {}", dst.display())), false),
-                Err(e) => push_state(st, Some(&format!("Export failed: {e}")), false),
+            match fs::write(
+                &dst,
+                serde_json::to_string_pretty(&bundle).unwrap_or_default(),
+            ) {
+                Ok(_) => push_state(
+                    st,
+                    Some(&format!("Diagnostics exported to {}", dst.display())),
+                    false,
+                    false,
+                ),
+                Err(e) => push_state(st, Some(&format!("Export failed: {e}")), false, false),
             }
         }
         "clearBrowserData" => {
+            st.auto_resume_target = None;
+            st.preview_queue.clear();
+            stop_preview_timer(st.hwnd);
             if let Some(wall) = st.wall.take() {
                 wall.close();
             }
             st.thumbs.clear();
             let _ = fs::remove_dir_all(st.root.join("previews"));
+            st.controller.clear_certificate_approvals();
             let _ = st.controller.call_cdp_fire_and_forget(
                 "Storage.clearDataForOrigin",
                 r#"{"origin":"*","storageTypes":"all"}"#,
             );
-            push_state(st, Some("Cleared cached previews and session storage."), true);
+            push_state(
+                st,
+                Some("Cleared cached previews, browser sessions, and TLS approvals."),
+                true,
+                false,
+            );
         }
         _ => {}
     }
@@ -526,6 +944,156 @@ fn sync_controller_bounds(hwnd: HWND) {
             }
         }
     });
+}
+
+fn handle_telemetry_tick(app: &Rc<RefCell<AppState>>) {
+    let Ok(mut guard) = app.try_borrow_mut() else {
+        return;
+    };
+    let st = &mut *guard;
+    let tel = st.sampler.sample();
+    let _ = st
+        .controller
+        .post_web_message_json(&json!({ "type": "telemetry", "telemetry": tel }).to_string());
+
+    if let Some(ref mut wall) = st.wall {
+        let certs = wall.drain_pending_certs();
+        for cert in certs {
+            let _ = st
+                .controller
+                .post_web_message_json(&json!({ "type": "certPrompt", "cert": cert }).to_string());
+        }
+
+        let tick = wall.tick_health(&st.active);
+        match tick {
+            WallTickResult::UnsafeDisplay => {
+                let target_id = wall.target().id.clone();
+                if let Some(w) = st.wall.take() {
+                    w.close();
+                }
+                st.displays = read_displays();
+                let note = if st.active.auto_resume {
+                    st.auto_resume_target = Some(target_id);
+                    "Display disconnected — wall stopped (auto-resume armed)."
+                } else {
+                    "Display changed — wall stopped safely."
+                };
+                push_state(st, Some(note), false, false);
+            }
+            WallTickResult::Recovered(n) => {
+                push_state(
+                    st,
+                    Some(&format!("Auto-recovered {n} crashed panel(s).")),
+                    false,
+                    false,
+                );
+            }
+            WallTickResult::Recycled(_) => {
+                push_state(st, Some("Recycled panel cleanly."), false, false);
+            }
+            WallTickResult::Retried(n) => {
+                push_state(
+                    st,
+                    Some(&format!("Retrying {n} offline panel(s)...")),
+                    false,
+                    false,
+                );
+            }
+            WallTickResult::Healthy => {
+                // Rotate 1 live thumbnail capture per 2s tick so Console stays live without spikes
+                if st.previews_enabled && !st.active.panels.is_empty() {
+                    let configured: Vec<(i32, String, f64)> = st
+                        .active
+                        .panels
+                        .iter()
+                        .filter_map(|p| {
+                            p.slot
+                                .map(|s| (s, p.startup_url.clone(), p.zoom))
+                        })
+                        .collect();
+                    if !configured.is_empty() {
+                        let idx = st.live_preview_cursor % configured.len();
+                        st.live_preview_cursor = st.live_preview_cursor.wrapping_add(1);
+                        let (slot, url, zoom) = &configured[idx];
+                        if let Some(tile) = wall.tile_at(*slot) {
+                            if tile.is_loaded() {
+                                if let Ok(b64) = tile.capture_jpeg_base64() {
+                                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD
+                                        .decode(b64.as_bytes())
+                                    {
+                                        save_preview_disk(&st.root, url, *zoom, &bytes);
+                                    }
+                                    st.thumbs
+                                        .insert(url.clone(), format!("data:image/jpeg;base64,{b64}"));
+                                }
+                            }
+                        }
+                    }
+                }
+                push_state(st, None, false, false);
+            }
+        }
+    } else if let Some(target_id) = st.auto_resume_target.clone() {
+        st.displays = read_displays();
+        if let Some(d) = st
+            .displays
+            .iter()
+            .find(|d| d.id == target_id && !d.primary && d.unique)
+            .cloned()
+        {
+            if let Ok(mut wall) = NativeWall::present(d, st.env.clone()) {
+                let _ = wall.sync(&st.active);
+                st.wall = Some(wall);
+                st.auto_resume_target = None;
+                push_state(st, Some("Display reconnected — wall resumed."), false, false);
+            }
+        }
+    }
+}
+
+fn handle_preview_tick(app: &Rc<RefCell<AppState>>) {
+    let next_job = {
+        let Ok(mut guard) = app.try_borrow_mut() else {
+            return;
+        };
+        let st = &mut *guard;
+        if !st.previews_enabled || st.wall.is_some() || st.preview_busy {
+            return;
+        }
+        let Some((url, zoom)) = st.preview_queue.pop_front() else {
+            stop_preview_timer(st.hwnd);
+            return;
+        };
+        st.preview_busy = true;
+        (url, zoom, st.env.clone(), st.root.clone())
+    };
+
+    // IMPORTANT: `guard` is dropped BEFORE `capture_standby_jpeg` pumps Win32 messages!
+    let (url, zoom, env, root) = next_job;
+    let captured = env.capture_standby_jpeg(&url, zoom).ok();
+
+    if let Ok(mut guard) = app.try_borrow_mut() {
+        let st = &mut *guard;
+        st.preview_busy = false;
+        if let Some(bytes) = captured {
+            save_preview_disk(&root, &url, zoom, &bytes);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            st.thumbs
+                .insert(url, format!("data:image/jpeg;base64,{b64}"));
+        }
+        if st.preview_queue.is_empty() {
+            stop_preview_timer(st.hwnd);
+            let done_note = if st.preview_notify_done {
+                st.preview_notify_done = false;
+                Some("Previews updated.")
+            } else {
+                None
+            };
+            push_state(st, done_note, false, false);
+        } else {
+            push_state(st, None, false, false);
+        }
+    }
 }
 
 unsafe extern "system" fn main_wnd_proc(
@@ -609,44 +1177,13 @@ unsafe extern "system" fn main_wnd_proc(
             res
         }
         WM_TIMER => {
-            if wparam.0 == TELEMETRY_TIMER_ID {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow().as_ref() {
-                        if let Ok(mut guard) = app.try_borrow_mut() {
-                            let st = &mut *guard;
-                            let tel = st.sampler.sample();
-                            let _ = st.controller.post_web_message_json(
-                                &json!({ "type": "telemetry", "telemetry": tel }).to_string(),
-                            );
-                            if let Some(ref mut wall) = st.wall {
-                                match wall.tick_health(&st.active) {
-                                    WallTickResult::UnsafeDisplay => {
-                                        if let Some(w) = st.wall.take() {
-                                            w.close();
-                                        }
-                                        st.displays = read_displays();
-                                        push_state(
-                                            st,
-                                            Some("Display changed — wall stopped safely."),
-                                            false,
-                                        );
-                                    }
-                                    WallTickResult::Recovered(n) => {
-                                        push_state(
-                                            st,
-                                            Some(&format!("Auto-recovered {n} crashed panel(s).")),
-                                            false,
-                                        );
-                                    }
-                                    WallTickResult::Recycled(_) => {
-                                        push_state(st, Some("Recycled panel cleanly."), false);
-                                    }
-                                    WallTickResult::Healthy => {}
-                                }
-                            }
-                        }
-                    }
-                });
+            let app_opt = APP.with(|cell| cell.borrow().clone());
+            if let Some(app) = app_opt {
+                if wparam.0 == TELEMETRY_TIMER_ID {
+                    handle_telemetry_tick(&app);
+                } else if wparam.0 == PREVIEW_TIMER_ID {
+                    handle_preview_tick(&app);
+                }
             }
             LRESULT(0)
         }
@@ -654,6 +1191,7 @@ unsafe extern "system" fn main_wnd_proc(
             let was_main = APP.with(|cell| {
                 if let Some(app) = cell.borrow_mut().take() {
                     if let Ok(mut st) = app.try_borrow_mut() {
+                        stop_preview_timer(st.hwnd);
                         if let Some(wall) = st.wall.take() {
                             wall.close();
                         }
@@ -674,11 +1212,12 @@ unsafe extern "system" fn main_wnd_proc(
 
 /// Automated end-to-end verification suite (`ddc-rust.exe --smoke-test`) testing:
 /// 1. Win32 physical display enumeration & DPI
-/// 2. ProfileStore save/load/backup roundtrip
-/// 3. NativeWall placement, 2x2 WebView2 tile load, virtual desktop viewport math
-/// 4. Focus Mode suspension + grid restore
-/// 5. Live CDP JPEG thumbnail capture + Standby offscreen preview snapshotter
-/// 6. Native telemetry host memory check (< 60 MB)
+/// 2. ProfileStore save/load/backup/copy roundtrip + advanced panel IPC
+/// 3. Studio Controller maximize + restore bounds sync (`winMax` regression test)
+/// 4. NativeWall placement, 2x2 WebView2 tile load, virtual desktop viewport math, live snapshots
+/// 5. Focus Mode suspension + grid restore + live controls (`toggle_auth`, `reload_others`)
+/// 6. Live CDP JPEG thumbnail capture + Standby offscreen preview snapshotter
+/// 7. Native telemetry host memory check (< 65 MB)
 fn run_smoke_test() -> Result<(), String> {
     let displays = read_displays();
     if displays.is_empty() {
@@ -690,7 +1229,8 @@ fn run_smoke_test() -> Result<(), String> {
         .unwrap_or(&displays[0])
         .clone();
 
-    let temp_root = std::env::temp_dir().join(format!("ddc-rust-smoke-{}", Uuid::new_v4().simple()));
+    let temp_root =
+        std::env::temp_dir().join(format!("ddc-rust-smoke-{}", Uuid::new_v4().simple()));
     let store = ProfileStore::new(temp_root.join("profiles"));
 
     // Start local loopback test page
@@ -700,7 +1240,7 @@ fn run_smoke_test() -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_c = stop.clone();
     std::thread::spawn(move || {
-        let html = "<!doctype html><html><body style='background:#0b0e14;color:#fff;font-family:sans-serif;padding:24px'><h1>DDC Rust v2 Smoke</h1></body></html>";
+        let html = "<!doctype html><html><body style='background:#0b0e14;color:#fff;font-family:sans-serif;padding:24px'><h1>DDC Rust v2.1 Smoke</h1></body></html>";
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             html.len(),
@@ -760,7 +1300,7 @@ fn run_smoke_test() -> Result<(), String> {
         return Err(format!("standby JPEG too small: {} bytes", standby_jpg.len()));
     }
 
-    // Verify Studio Controller maximize + restore bounds sync (winMax re-entrancy regression test)
+    // Verify Studio Controller maximize + restore bounds sync + IPC parity commands
     let hinst = unsafe { GetModuleHandleW(None).map_err(|e| e.to_string())? };
     let smoke_class = w!("DdcRustStudioSmokeClass");
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) };
@@ -820,8 +1360,56 @@ fn run_smoke_test() -> Result<(), String> {
         wall: None,
         sampler: TelemetrySampler::new_for_current(),
         thumbs: HashMap::new(),
+        previews_enabled: false,
+        preview_queue: VecDeque::new(),
+        preview_busy: false,
+        preview_notify_done: false,
+        live_preview_cursor: 0,
+        auto_resume_target: None,
     }));
     APP.with(|cell| *cell.borrow_mut() = Some(studio_app.clone()));
+
+    // Test advanced applyPanel + saveProfileCopy IPC roundtrip
+    let apply_cmd = json!({
+        "cmd": "applyPanel",
+        "slot": 0,
+        "name": "Adv Tile 1",
+        "url": format!("http://127.0.0.1:{port}/?tile=1"),
+        "zoom": 0.9,
+        "viewportMode": 0,
+        "viewportWidth": 2560,
+        "viewportHeight": 1440,
+        "viewportFit": 1,
+        "healthProbeUrl": format!("http://127.0.0.1:{port}/health"),
+        "healthProbeIntervalSeconds": 20,
+        "refreshSeconds": 120,
+    });
+    handle_command(&studio_app, &apply_cmd.to_string());
+    {
+        let st = studio_app.borrow();
+        let p0 = st
+            .active
+            .panels
+            .iter()
+            .find(|p| p.slot == Some(0))
+            .ok_or("applyPanel lost slot 0")?;
+        if p0.viewport.width != 2560
+            || p0.viewport.fit != ViewportFit::ShrinkOnly
+            || p0.refresh_seconds != 120
+            || p0.health_probe_interval_seconds != 20
+        {
+            return Err("applyPanel advanced settings did not persist".into());
+        }
+    }
+    handle_command(
+        &studio_app,
+        r#"{"cmd":"saveProfileCopy","name":"Smoke Wall Copy"}"#,
+    );
+    if studio_app.borrow().profiles.len() < 2 {
+        return Err("saveProfileCopy did not create second saved profile".into());
+    }
+
+    // Test maximize + restore WebView2 bounds sync
     handle_command(&studio_app, r#"{"cmd":"winMax"}"#);
     pump_for(Duration::from_millis(250));
     let mut max_rc = RECT::default();
@@ -841,7 +1429,12 @@ fn run_smoke_test() -> Result<(), String> {
     unsafe {
         let _ = GetClientRect(studio_hwnd, &mut rest_rc);
     }
-    let rest_expected = Bounds::new(0, 0, rest_rc.right - rest_rc.left, rest_rc.bottom - rest_rc.top);
+    let rest_expected = Bounds::new(
+        0,
+        0,
+        rest_rc.right - rest_rc.left,
+        rest_rc.bottom - rest_rc.top,
+    );
     let rest_actual = studio_app
         .borrow()
         .controller
@@ -875,11 +1468,25 @@ fn run_smoke_test() -> Result<(), String> {
         return Err("Timed out waiting for 2x2 wall tiles to load".into());
     }
 
+    // Verify tile status snapshots & live auth toggle
+    let snaps = wall.tile_snapshots();
+    if snaps.len() != 4 || snaps.get(&0).is_none_or(|s| s.state != "Loaded") {
+        wall.close();
+        return Err(format!("Unexpected tile snapshots: {snaps:?}"));
+    }
+    if !wall.toggle_auth(0) || wall.toggle_auth(0) {
+        wall.close();
+        return Err("toggle_auth did not flip state cleanly".into());
+    }
+
     // Verify virtual viewport dimensions via JS
     let dims = wall
         .tile_at(0)
         .unwrap()
-        .eval_js("JSON.stringify([window.innerWidth, window.innerHeight])", Duration::from_secs(3))
+        .eval_js(
+            "JSON.stringify([window.innerWidth, window.innerHeight])",
+            Duration::from_secs(3),
+        )
         .map_err(|e| e.to_string())?;
 
     // Verify live thumbnail capture
@@ -934,9 +1541,273 @@ fn run_smoke_test() -> Result<(), String> {
     Ok(())
 }
 
+/// Non-intrusive visual UI audit (`ddc-rust.exe --ui-audit <out_dir>`):
+/// Renders real `STUDIO_HTML` inside real Win32 + WebView2 behind active windows (`HWND_BOTTOM`,
+/// `WS_EX_NOACTIVATE`) and captures crisp PNGs of every UI view via CDP `Page.captureScreenshot`.
+fn run_ui_audit(out_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let temp_root =
+        std::env::temp_dir().join(format!("ddc-rust-audit-{}", Uuid::new_v4().simple()));
+    let env = WebViewEnv::create(&temp_root.join("wv2"), None).map_err(|e| e.to_string())?;
+
+    let hinst = unsafe { GetModuleHandleW(None).map_err(|e| e.to_string())? };
+    let cls = w!("DdcRustUiAuditClass");
+    let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) };
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(main_wnd_proc),
+        hInstance: hinst.into(),
+        hbrBackground: bg_brush,
+        lpszClassName: cls,
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassExW(&wc);
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            cls,
+            w!("Dynamic Split Screen UI Audit"),
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+            40,
+            30,
+            1320,
+            800,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            40,
+            30,
+            1320,
+            800,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+
+    let ctrl = env.create_tile(hwnd, true).map_err(|e| e.to_string())?;
+    ctrl.set_visible(true);
+    ctrl.set_bounds(Bounds::new(0, 0, 1320, 800));
+
+    let displays = read_displays();
+    let profile = Profile {
+        name: "NOC Operations".into(),
+        layout: GridSize::new(2, 2),
+        performance_mode: true,
+        render_scale_percent: 75,
+        recycle_hours: 6,
+        inches: Some(55.0),
+        panels: vec![
+            Panel {
+                home: 0,
+                slot: Some(0),
+                name: "Dynatrace Services".into(),
+                startup_url: "https://dayno.antam.com:19443/ui/services".into(),
+                zoom: 0.9,
+                health_probe_url: "https://dayno.antam.com:19443/health".into(),
+                refresh_seconds: 300,
+                ..Default::default()
+            },
+            Panel {
+                home: 1,
+                slot: Some(1),
+                name: "Kubernetes Cluster".into(),
+                startup_url: "https://dayno.antam.com:19443/ui/k8s".into(),
+                zoom: 0.9,
+                ..Default::default()
+            },
+            Panel {
+                home: 2,
+                slot: Some(2),
+                name: "API Latency & SLO".into(),
+                startup_url: "https://dayno.antam.com:19443/ui/slo".into(),
+                zoom: 1.0,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let second = Profile {
+        name: "TV Wall 3×3".into(),
+        layout: GridSize::new(3, 3),
+        ..Default::default()
+    };
+
+    let app = Rc::new(RefCell::new(AppState {
+        hwnd,
+        root: temp_root.clone(),
+        store: ProfileStore::new(temp_root.join("profiles")),
+        env: env.clone(),
+        controller: ctrl,
+        displays: displays.clone(),
+        profiles: vec![profile.clone(), second],
+        active: profile.clone(),
+        wall: None,
+        sampler: TelemetrySampler::new_for_current(),
+        thumbs: HashMap::new(),
+        previews_enabled: true,
+        preview_queue: VecDeque::new(),
+        preview_busy: false,
+        preview_notify_done: false,
+        live_preview_cursor: 0,
+        auto_resume_target: None,
+    }));
+
+    {
+        let app_cb = app.clone();
+        app.borrow()
+            .controller
+            .on_web_message(move |msg| handle_command(&app_cb, &msg))
+            .map_err(|e| e.to_string())?;
+        app.borrow()
+            .controller
+            .navigate_html(STUDIO_HTML)
+            .map_err(|e| e.to_string())?;
+    }
+    APP.with(|cell| *cell.borrow_mut() = Some(app.clone()));
+    pump_for(Duration::from_millis(900));
+
+    let save_shot = |name: &str| -> Result<(), String> {
+        pump_for(Duration::from_millis(300));
+        let png = app
+            .borrow()
+            .controller
+            .capture_png_bytes()
+            .map_err(|e| e.to_string())?;
+        fs::write(out_dir.join(name), png).map_err(|e| e.to_string())?;
+        println!("AUDIT_SHOT: {name}");
+        Ok(())
+    };
+
+    // 1. Default 1320x800 view
+    save_shot("ddc-v210-1-default.png")?;
+
+    // 2. Open custom obsidian Display dropdown menu upward
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js(
+            "document.querySelector('#displaySelectHost .cselect-btn').click()",
+            Duration::from_secs(2),
+        );
+    save_shot("ddc-v210-2-dropdown.png")?;
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js("closeSelectMenu()", Duration::from_secs(2));
+
+    // 3. Resize to maximized work-area 1920x1020 (non-intrusive behind user window) + open Panel Inspector + Advanced + Live state preview
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            1920,
+            1020,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+    sync_controller_bounds(hwnd);
+    pump_for(Duration::from_millis(250));
+    let _ = app.borrow().controller.eval_js(
+        r#"
+        state.wallLive = true;
+        state.tileStates = {
+          "0": { state: "Loaded", currentUrl: "https://dayno.antam.com:19443/ui/services", httpStatus: 200, errorText: "", authRequired: false, canGoBack: true, canGoForward: false, websiteFullscreen: false, clean: true, retryAttempts: 0, probeHealth: "Reachable (12 ms)" },
+          "1": { state: "Loaded", currentUrl: "https://dayno.antam.com:19443/ui/k8s", httpStatus: 200, errorText: "", authRequired: false, canGoBack: false, canGoForward: false, websiteFullscreen: false, clean: true, retryAttempts: 0, probeHealth: "Disabled" },
+          "2": { state: "Offline", currentUrl: "https://dayno.antam.com:19443/ui/slo", httpStatus: 503, errorText: "Service Unavailable", authRequired: false, canGoBack: false, canGoForward: false, websiteFullscreen: false, clean: true, retryAttempts: 1, probeHealth: "Unreachable" }
+        };
+        state.selectedSlot = 0;
+        state.drawerMode = 'panel';
+        render(true);
+        document.getElementById('advToggleBtn').click();
+        "#,
+        Duration::from_secs(2),
+    );
+    save_shot("ddc-v210-3-max-inspector.png")?;
+
+    // 4. Settings Drawer open
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js("state.drawerMode = 'settings'; render(true);", Duration::from_secs(2));
+    save_shot("ddc-v210-4-settings.png")?;
+
+    // 5. Connection Diagnostics Obsidian Modal open
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js("document.getElementById('connDiagBtn').click();", Duration::from_secs(2));
+    save_shot("ddc-v210-5-diag-modal.png")?;
+    let _ = app
+        .borrow()
+        .controller
+        .eval_js("document.getElementById('closeDiagBtn').click();", Duration::from_secs(2));
+
+    // 6. TLS Certificate Trust Obsidian Modal + 3x3 Grid behind it
+    let _ = app.borrow().controller.eval_js(
+        r#"
+        state.drawerMode = null;
+        state.active.layout = { columns: 3, rows: 3 };
+        render(true);
+        "#,
+        Duration::from_secs(2),
+    );
+    save_shot("ddc-v210-6-grid3x3.png")?;
+
+    let _ = app.borrow().controller.eval_js(
+        r#"
+        state.pendingCerts.push({
+          id: 'demo-cert',
+          authority: 'dayno.antam.com',
+          uri: 'https://dayno.antam.com:19443/ui/services',
+          fingerprint: '4A:9C:1F:88:E2:10:67:B3:9F:55:21:0D:7E:A4:C1:80:3B:7D:22:F6:11:9A:0E:C4:58:2F:73:D0:84:1B:6E:A9',
+          errorName: 'Untrusted certificate authority'
+        });
+        showNextPendingCert();
+        "#,
+        Duration::from_secs(2),
+    );
+    save_shot("ddc-v210-7-tls-modal.png")?;
+
+    APP.with(|cell| {
+        let _ = cell.borrow_mut().take();
+    });
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    let _ = fs::remove_dir_all(&temp_root);
+    Ok(())
+}
+
 fn main() {
     enable_per_monitor_v2_dpi();
     init_com_sta();
+
+    if let Some(audit_dir) = std::env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--ui-audit")
+        .map(|w| w[1].clone())
+    {
+        match run_ui_audit(Path::new(&audit_dir)) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("UI_AUDIT_FAIL: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     if std::env::args().any(|a| a == "--smoke-test") {
         let report_path = std::env::args()
@@ -960,8 +1831,11 @@ fn main() {
     let class_name = w!("DdcRustStudioWindowClass");
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0014_1111)) };
     let app_icon = unsafe {
-        LoadIconW(Some(hinst.into()), PCWSTR::from_raw(std::ptr::without_provenance(1)))
-            .unwrap_or_default()
+        LoadIconW(
+            Some(hinst.into()),
+            PCWSTR::from_raw(std::ptr::without_provenance(1)),
+        )
+        .unwrap_or_default()
     };
     let wc = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -983,7 +1857,12 @@ fn main() {
             Default::default(),
             class_name,
             w!("Dynamic Split Screen"),
-            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN,
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN,
             120,
             70,
             1320,
@@ -997,8 +1876,18 @@ fn main() {
     };
     if !app_icon.is_invalid() {
         unsafe {
-            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(app_icon.0 as isize)));
-            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(app_icon.0 as isize)));
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(app_icon.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(app_icon.0 as isize)),
+            );
         }
     }
     apply_dark_chrome(hwnd);
@@ -1032,7 +1921,11 @@ fn main() {
     let mut initial_wall: Option<NativeWall> = None;
     if active.auto_start {
         if let Some(target_id) = active.target.as_deref() {
-            if let Some(d) = displays.iter().find(|d| d.id == target_id && !d.primary && d.unique).cloned() {
+            if let Some(d) = displays
+                .iter()
+                .find(|d| d.id == target_id && !d.primary && d.unique)
+                .cloned()
+            {
                 if let Ok(mut w) = NativeWall::present(d, env.clone()) {
                     let _ = w.sync(&active);
                     initial_wall = Some(w);
@@ -1053,6 +1946,12 @@ fn main() {
         wall: initial_wall,
         sampler: TelemetrySampler::new_for_current(),
         thumbs,
+        previews_enabled: true,
+        preview_queue: VecDeque::new(),
+        preview_busy: false,
+        preview_notify_done: false,
+        live_preview_cursor: 0,
+        auto_resume_target: None,
     }));
 
     {

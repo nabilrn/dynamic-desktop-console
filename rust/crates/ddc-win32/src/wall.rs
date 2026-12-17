@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
 use std::time::{Duration, Instant};
 
-use ddc_core::{Bounds, Panel, Profile};
+use ddc_core::{Bounds, Panel, Profile, RetryBudget, Urls};
 use uuid::Uuid;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -23,7 +26,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::displays::{place_window_snap, read_displays, DisplayInfo};
-use crate::webview::{pump_for, WebViewEnv, WebViewTile};
+use crate::webview::{
+    pump_for, CertQueue, PendingCertInfo, PendingCertRequest, TileStatusSnapshot, WebViewEnv,
+    WebViewTile,
+};
 use crate::Win32Error;
 
 static WALL_CLASS_ONCE: Once = Once::new();
@@ -76,7 +82,7 @@ unsafe extern "system" fn wall_wnd_proc(
 fn ensure_wall_class() {
     WALL_CLASS_ONCE.call_once(|| unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let black_brush: HBRUSH = CreateSolidBrush(COLORREF(0x0000_0000));
+        let black_brush: HBRUSH = CreateSolidBrush(COLORREF(0x000B_0B0E));
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -90,11 +96,34 @@ fn ensure_wall_class() {
     });
 }
 
+fn quick_tcp_probe(url_str: &str) -> String {
+    let Ok(u) = url::Url::parse(url_str) else {
+        return "Invalid URL".into();
+    };
+    let Some(host) = u.host_str() else {
+        return "No host".into();
+    };
+    let port = u.port_or_known_default().unwrap_or(443);
+    let addr_str = format!("{host}:{port}");
+    let Ok(mut addrs) = addr_str.to_socket_addrs() else {
+        return "DNS failed".into();
+    };
+    let Some(addr) = addrs.next() else {
+        return "DNS failed".into();
+    };
+    let t0 = Instant::now();
+    match TcpStream::connect_timeout(&addr, Duration::from_millis(600)) {
+        Ok(_) => format!("Reachable ({} ms)", t0.elapsed().as_millis()),
+        Err(_) => "Unreachable".into(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WallTickResult {
     Healthy,
     Recovered(usize),
     Recycled(usize),
+    Retried(usize),
     UnsafeDisplay,
 }
 
@@ -102,6 +131,12 @@ pub struct WallSlot {
     pub panel: Panel,
     pub tile: WebViewTile,
     pub started_at: Instant,
+    pub last_auto_reload: Instant,
+    pub retry_budget: RetryBudget,
+    pub next_retry_at: Option<Instant>,
+    pub clean: bool,
+    pub probe_health: String,
+    pub last_probe_at: Option<Instant>,
 }
 
 /// Pure native Win32 borderless multi-panel WebView2 presentation wall (ZERO WPF/CLR).
@@ -112,6 +147,8 @@ pub struct NativeWall {
     slots: HashMap<i32, WallSlot>,
     crashes: HashMap<Uuid, u32>,
     focus_slot: Option<i32>,
+    cert_queue: CertQueue,
+    pending_certs: HashMap<String, PendingCertRequest>,
     safety: Box<WallSafety>,
 }
 
@@ -153,7 +190,6 @@ impl NativeWall {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         place_window_snap(hwnd, target.area)?;
-        // Verify monitor identity did not vanish during placement
         if !read_displays().iter().any(|d| d == &target) {
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -169,6 +205,8 @@ impl NativeWall {
             slots: HashMap::new(),
             crashes: HashMap::new(),
             focus_slot: None,
+            cert_queue: Rc::new(RefCell::new(Vec::new())),
+            pending_certs: HashMap::new(),
             safety,
         })
     }
@@ -191,6 +229,49 @@ impl NativeWall {
 
     pub fn tile_at(&self, slot: i32) -> Option<&WebViewTile> {
         self.slots.get(&slot).map(|s| &s.tile)
+    }
+
+    pub fn drain_pending_certs(&mut self) -> Vec<PendingCertInfo> {
+        let mut out = Vec::new();
+        for req in self.cert_queue.borrow_mut().drain(..) {
+            out.push(req.info.clone());
+            self.pending_certs.insert(req.info.id.clone(), req);
+        }
+        out
+    }
+
+    pub fn resolve_cert(&mut self, id: &str, approve: bool) -> bool {
+        if let Some(req) = self.pending_certs.remove(id) {
+            req.resolve(approve);
+            return true;
+        }
+        false
+    }
+
+    pub fn tile_snapshots(&self) -> HashMap<i32, TileStatusSnapshot> {
+        self.slots
+            .iter()
+            .map(|(&slot, ws)| {
+                (
+                    slot,
+                    ws.tile.snapshot(
+                        ws.clean,
+                        ws.retry_budget.attempts(),
+                        ws.probe_health.clone(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    pub fn any_website_fullscreen(&self) -> bool {
+        self.slots.values().any(|ws| ws.tile.is_website_fullscreen())
+    }
+
+    pub fn exit_all_website_fullscreen(&self) {
+        for ws in self.slots.values() {
+            ws.tile.exit_website_fullscreen();
+        }
     }
 
     pub fn sync(&mut self, profile: &Profile) -> Result<(), Win32Error> {
@@ -220,14 +301,31 @@ impl NativeWall {
             let slot = panel.slot.unwrap();
             if let Some(existing) = self.slots.get_mut(&slot) {
                 existing.panel = panel.clone();
+                existing.clean = panel.clean;
             } else {
-                let tile = self.env.create_tile(self.hwnd, false)?;
+                let tile = self.env.create_tile_with_certs(
+                    self.hwnd,
+                    false,
+                    Some(self.cert_queue.clone()),
+                )?;
+                let now = Instant::now();
+                let probe_health = if panel.health_probe_url.trim().is_empty() {
+                    "Disabled".into()
+                } else {
+                    "Pending".into()
+                };
                 self.slots.insert(
                     slot,
                     WallSlot {
+                        clean: panel.clean,
                         panel: panel.clone(),
                         tile,
-                        started_at: Instant::now(),
+                        started_at: now,
+                        last_auto_reload: now,
+                        retry_budget: RetryBudget::new(),
+                        next_retry_at: None,
+                        probe_health,
+                        last_probe_at: None,
                     },
                 );
                 newly_added.push((slot, panel.startup_url.clone()));
@@ -243,13 +341,12 @@ impl NativeWall {
         Ok(())
     }
 
-    /// Periodic 2s health tick: detects unexpected display detachment, recovers crashed renderers
-    /// (up to 2 retries per panel), and performs rolling panel recycle when `recycle_hours > 0`.
     pub fn tick_health(&mut self, profile: &Profile) -> WallTickResult {
         if self.is_unsafe() {
             return WallTickResult::UnsafeDisplay;
         }
 
+        // 1. Recover crashed renderers (up to 2 attempts per panel)
         let mut crashed_slots = Vec::new();
         for (&slot, ws) in &self.slots {
             if ws.tile.is_crashed() {
@@ -266,14 +363,25 @@ impl NativeWall {
                 if let Some(old) = self.slots.remove(&slot) {
                     old.tile.close();
                 }
-                if let Ok(tile) = self.env.create_tile(self.hwnd, false) {
+                if let Ok(tile) = self.env.create_tile_with_certs(
+                    self.hwnd,
+                    false,
+                    Some(self.cert_queue.clone()),
+                ) {
                     let url = panel.startup_url.clone();
+                    let now = Instant::now();
                     self.slots.insert(
                         slot,
                         WallSlot {
+                            clean: panel.clean,
                             panel,
                             tile,
-                            started_at: Instant::now(),
+                            started_at: now,
+                            last_auto_reload: now,
+                            retry_budget: RetryBudget::new(),
+                            next_retry_at: None,
+                            probe_health: "Disabled".into(),
+                            last_probe_at: None,
                         },
                     );
                     let _ = self.arrange(profile);
@@ -286,6 +394,58 @@ impl NativeWall {
             return WallTickResult::Recovered(recovered);
         }
 
+        // 2. Bounded backoff automatic retry for offline / failed panels (5/15/30/60/120s)
+        let mut retried = 0usize;
+        let now = Instant::now();
+        for ws in self.slots.values_mut() {
+            if ws.tile.is_loaded() {
+                ws.retry_budget.reset();
+                ws.next_retry_at = None;
+            } else if ws.tile.is_failed() && !ws.tile.is_crashed() && !ws.tile.is_auth_required() {
+                match ws.next_retry_at {
+                    None => {
+                        if let Some(delay) = ws.retry_budget.next_delay() {
+                            ws.next_retry_at = Some(now + delay);
+                        }
+                    }
+                    Some(due) if now >= due => {
+                        ws.next_retry_at = None;
+                        let url = ws.panel.startup_url.clone();
+                        let _ = ws.tile.navigate(&url);
+                        retried += 1;
+                    }
+                    _ => {}
+                }
+            }
+
+            // 3. Per-panel scheduled auto-reload (refresh_seconds >= 60)
+            if ws.panel.refresh_seconds >= 60
+                && ws.tile.is_loaded()
+                && !ws.tile.is_auth_required()
+                && ws.last_auto_reload.elapsed()
+                    >= Duration::from_secs(ws.panel.refresh_seconds as u64)
+            {
+                ws.last_auto_reload = now;
+                let _ = ws.tile.reload();
+            }
+
+            // 4. Lightweight endpoint health probe (at configured interval)
+            if !ws.panel.health_probe_url.trim().is_empty() {
+                let interval = Duration::from_secs(ws.panel.health_probe_interval_seconds.max(15) as u64);
+                let due = ws.last_probe_at.is_none_or(|t| t.elapsed() >= interval);
+                if due {
+                    ws.last_probe_at = Some(now);
+                    ws.probe_health = quick_tcp_probe(&ws.panel.health_probe_url);
+                }
+            } else {
+                ws.probe_health = "Disabled".into();
+            }
+        }
+        if retried > 0 {
+            return WallTickResult::Retried(retried);
+        }
+
+        // 5. Rolling panel auto-recycle (prevents multi-day Chromium memory creep)
         if profile.recycle_hours > 0 {
             let max_age = Duration::from_secs(profile.recycle_hours as u64 * 3600);
             let expired = self
@@ -297,14 +457,25 @@ impl NativeWall {
                 if let Some(old) = self.slots.remove(&slot) {
                     old.tile.close();
                 }
-                if let Ok(tile) = self.env.create_tile(self.hwnd, false) {
+                if let Ok(tile) = self.env.create_tile_with_certs(
+                    self.hwnd,
+                    false,
+                    Some(self.cert_queue.clone()),
+                ) {
                     let url = panel.startup_url.clone();
+                    let now = Instant::now();
                     self.slots.insert(
                         slot,
                         WallSlot {
+                            clean: panel.clean,
                             panel,
                             tile,
-                            started_at: Instant::now(),
+                            started_at: now,
+                            last_auto_reload: now,
+                            retry_budget: RetryBudget::new(),
+                            next_retry_at: None,
+                            probe_health: "Disabled".into(),
+                            last_probe_at: None,
                         },
                     );
                     let _ = self.arrange(profile);
@@ -357,14 +528,89 @@ impl NativeWall {
         Ok(())
     }
 
-    pub fn reload_slot(&self, slot: i32) {
+    pub fn go_url(&mut self, slot: i32, url: &str) -> bool {
+        if !Urls::web(url) {
+            return false;
+        }
+        if let Some(ws) = self.slots.get_mut(&slot) {
+            ws.retry_budget.reset();
+            ws.next_retry_at = None;
+            return ws.tile.navigate(url).is_ok();
+        }
+        false
+    }
+
+    pub fn go_back(&self, slot: i32) {
         if let Some(ws) = self.slots.get(&slot) {
+            ws.tile.go_back();
+        }
+    }
+
+    pub fn go_forward(&self, slot: i32) {
+        if let Some(ws) = self.slots.get(&slot) {
+            ws.tile.go_forward();
+        }
+    }
+
+    pub fn stop_loading(&self, slot: i32) {
+        if let Some(ws) = self.slots.get(&slot) {
+            ws.tile.stop_loading();
+        }
+    }
+
+    pub fn reload_slot(&mut self, slot: i32) {
+        if let Some(ws) = self.slots.get_mut(&slot) {
+            ws.retry_budget.reset();
+            ws.next_retry_at = None;
             let _ = ws.tile.reload();
         }
     }
 
+    pub fn toggle_auth(&self, slot: i32) -> bool {
+        if let Some(ws) = self.slots.get(&slot) {
+            let next = !ws.tile.is_auth_required();
+            ws.tile.set_auth_required(next);
+            return next;
+        }
+        false
+    }
+
+    pub fn toggle_clean(&mut self, slot: i32) -> bool {
+        if let Some(ws) = self.slots.get_mut(&slot) {
+            ws.clean = !ws.clean;
+            return ws.clean;
+        }
+        true
+    }
+
+    /// Reloads all OTHER panels to their startup URL so a fresh login/cookie in `except_slot`
+    /// immediately authenticates the entire wall!
+    pub fn reload_others_to_startup(&mut self, except_slot: i32) -> usize {
+        let mut count = 0;
+        for (&slot, ws) in &mut self.slots {
+            if slot == except_slot {
+                continue;
+            }
+            ws.retry_budget.reset();
+            ws.next_retry_at = None;
+            let url = ws.panel.startup_url.clone();
+            if ws.tile.navigate(&url).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub fn close(mut self) {
         self.safety.placed.store(false, Ordering::Release);
+        // Cancel any pending certificate deferrals cleanly
+        for (_, req) in self.pending_certs.drain() {
+            req.resolve(false);
+        }
+        for req in self.cert_queue.borrow_mut().drain(..) {
+            req.resolve(false);
+        }
+        self.env.close_all_popups();
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -393,8 +639,8 @@ unsafe extern "system" fn identify_wnd_proc(
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
         let rc = ps.rcPaint;
-        let bg = CreateSolidBrush(COLORREF(0x001A_1515)); // #15151A
-        let pen = CreatePen(PS_SOLID, 1, COLORREF(0x0039_2D2D)); // #2D2D39
+        let bg = CreateSolidBrush(COLORREF(0x001A_1515));
+        let pen = CreatePen(PS_SOLID, 1, COLORREF(0x0039_2D2D));
         let _ = FillRect(hdc, &rc, bg);
         let old_pen = SelectObject(hdc, pen.into());
         let old_br = SelectObject(hdc, bg.into());

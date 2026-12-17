@@ -248,15 +248,25 @@ unsafe extern "system" fn monitor_enum_proc(
         dpi_x = 96;
     }
     let r = info.monitorInfo.rcMonitor;
-    let id = first.map(|e| e.device_path.clone()).unwrap_or_default();
+    let raw_id = first.map(|e| e.device_path.clone()).unwrap_or_default();
+    let id = if raw_id.is_empty() {
+        format!("gdi:{gdi_name}")
+    } else {
+        raw_id.clone()
+    };
     let name = first
         .map(|e| e.friendly_name.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| gdi_name.clone());
     let rotation = first.map(|e| e.rotation).unwrap_or(1);
-    let path_count = ctx.entries.iter().filter(|e| e.device_path == id).count();
-    let unique = matches.len() == 1 && !id.is_empty() && path_count == 1;
-    let inches = edid_diagonal_inches(&id);
+    let path_count = if raw_id.is_empty() {
+        1
+    } else {
+        ctx.entries.iter().filter(|e| e.device_path == raw_id).count()
+    };
+    let unique = (matches.len() == 1 && !raw_id.is_empty() && path_count == 1)
+        || (raw_id.is_empty() && matches.is_empty());
+    let inches = edid_diagonal_inches(&raw_id);
     ctx.displays.push(DisplayInfo {
         id,
         name,
